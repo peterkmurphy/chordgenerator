@@ -53,6 +53,8 @@ Versions
 
 * 0.9 (December 5th 2020) - Updated for Python 3 compatibility.
 
+* 0.10 (September 3rd 2026) - ADSR envelope for playback, Django path() URL routing, soft drive (bypass at 0), and Noise waveform.
+
 Copyright
 ---------
 

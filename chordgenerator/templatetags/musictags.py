@@ -56,11 +56,14 @@ def chordgentableneu(scales):
     endrow = "</tr>\n";
     thestring = "";
     for scale in scales:
-        thestring += "<h2>%s</h2>\n" % (scale.key + " " +scale.full_name);
-        thestring += ("<table id=\"%s\" class=\"chordtable table-bordered table-striped\">\n" % 
-            (scale.key + ""));
-        thestring += "<caption>%s</caption>\n" % (scale.key + " " + scale.full_name +
-            ": " + seqtostr(scale.full_notes));
+        thestring += (
+            "<table id=\"%s\" class=\"chordtable table-bordered table-striped\" "
+            "style=\"width:100%%;\">\n" % (scale.key + "")
+        );
+        thestring += (
+            "<caption class=\"glyphcaption text-center\"><strong>%s</strong></caption>\n"
+            % (scale.key + " " + scale.full_name + ": " + seqtostr(scale.full_notes))
+        );
         thestring += "<thead>\n" + startrow + "<th class=\"text-center\">Chord Types</th>\n";
         
 # PKM2014 - originally:       
