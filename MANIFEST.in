@@ -1,3 +1,2 @@
 include *.txt
-include *.rst
-recursive-include chordgenerator/templates/chordgenerator *
+include README.md

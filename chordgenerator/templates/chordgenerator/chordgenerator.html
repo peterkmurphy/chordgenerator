@@ -2,46 +2,490 @@
 {% load static musictags %}
 {% block meta_title %}Chord Generator{% endblock %}
 {% block title %}Chord Generator{% endblock %}
+{% block extra_css %}
+  <link rel="stylesheet"
+        href="{% static 'chordgenerator/chordgenerator.css' %}">
+{% endblock %}
 {% block extra_js %}
-<script src="{% static 'js/jquery.min.js' %}"></script>
-<script>
+  <script>
+const MODE_WHEEL = {{ mode_wheel_json|safe }};
+
+// --- Mode wheel: client-side resolution and form sync (mirrors musictheory.scales) ---
+function canonicalModeName(name) {
+    return MODE_WHEEL.aliases[name] || name;
+}
+
+// currentIndex (optional) is the position within the family; it disambiguates
+// families with repeated names (Diminished alternates two names over 8 steps).
+// It is ignored unless family[currentIndex] matches the scale name.
+function resolveModeStep(scaleName, direction, currentIndex) {
+    const name = canonicalModeName(scaleName);
+    for (let f = 0; f < MODE_WHEEL.families.length; f++) {
+        const family = MODE_WHEEL.families[f];
+        let idx = family.indexOf(name);
+        if (idx === -1) continue;
+        if (Number.isInteger(currentIndex) && currentIndex >= 0
+            && currentIndex < family.length && family[currentIndex] === name) {
+            idx = currentIndex;
+        }
+        const newIdx = (idx + direction + family.length) % family.length;
+        const wrapped = (direction === 1 && newIdx < idx)
+            || (direction === -1 && newIdx > idx);
+        return { neighbour: family[newIdx], wrapped: wrapped, newIndex: newIdx };
+    }
+    return null;
+}
+
+function modeNavTables() {
+    // Only generated mode-nav tables; help-text tables share .chordtable.
+    return Array.from(document.querySelectorAll("table.chordtable")).filter(
+        function (t) { return t.querySelector(".mode-nav-col"); }
+    );
+}
+
+function storedModeIndex() {
+    const tables = modeNavTables();
+    if (!tables.length) return undefined;
+    const raw = tables[0].getAttribute("data-mode-index");
+    return raw === null ? undefined : parseInt(raw, 10);
+}
+
+function getScaleSelect() {
+    return document.getElementById("scales")
+        || document.getElementById("scale")
+        || document.querySelector('[name="scales"]');
+}
+
+function currentScaleValue() {
+    const sel = getScaleSelect();
+    return sel ? sel.value : "";
+}
+
+// Map spellings absent from the Key <select> onto an available option.
+// Exact matches (including C♭, D♭, F♯, …) are tried first.
+const KEY_ENHARMONIC_TO_SELECT = {
+    "D#": "Eb", "D♯": "E♭",
+    "E#": "F", "E♯": "F",
+    "G#": "Ab", "G♯": "A♭",
+    "A#": "Bb", "A♯": "B♭",
+    "B#": "C", "B♯": "C",
+    "Fb": "E", "F♭": "E",
+    "Bbb": "A", "B♭♭": "A",
+    "Ebb": "D", "E♭♭": "D",
+    "Abb": "G", "A♭♭": "G",
+    "Dbb": "C", "D♭♭": "C",
+    "Gbb": "F", "G♭♭": "F",
+    "Cbb": "Bb", "C♭♭": "B♭",
+    "Fbb": "Eb", "F♭♭": "E♭",
+    // Triple flats (Ultralocrian / Superlocrian on C♭, G♭, …)
+    "Bbbb": "Ab", "B♭♭♭": "A♭",
+    "Ebbb": "Db", "E♭♭♭": "D♭",
+    "Abbb": "Gb", "A♭♭♭": "G♭",
+    "C##": "D", "C♯♯": "D",
+    "D##": "E", "D♯♯": "E",
+    "F##": "G", "F♯♯": "G",
+    "G##": "A", "G♯♯": "A",
+    "A##": "B", "A♯♯": "B",
+    "E##": "F#", "E♯♯": "F♯",
+    "B##": "C#", "B♯♯": "C♯",
+};
+
+function setSelectValue(selectEl, value) {
+    if (!selectEl) return false;
+    const candidates = [value];
+    const ascii = flatandsharpreplace(value || "");
+    if (ascii && ascii !== value) candidates.push(ascii);
+    const mapped = KEY_ENHARMONIC_TO_SELECT[value]
+        || KEY_ENHARMONIC_TO_SELECT[ascii];
+    if (mapped) {
+        candidates.push(mapped);
+        const mappedAscii = flatandsharpreplace(mapped);
+        if (mappedAscii !== mapped) candidates.push(mappedAscii);
+    }
+    for (let c = 0; c < candidates.length; c++) {
+        const candidate = candidates[c];
+        for (let i = 0; i < selectEl.options.length; i++) {
+            if (selectEl.options[i].value === candidate) {
+                selectEl.selectedIndex = i;
+                return true;
+            }
+        }
+    }
+    // Fallback: slash labels such as "Major / Ionian" - match a whole token,
+    // not a substring ("Dorian" must not match "Dorian b9").
+    for (let i = 0; i < selectEl.options.length; i++) {
+        const tokens = selectEl.options[i].text.split(" / ");
+        for (let c = 0; c < candidates.length; c++) {
+            if (tokens.indexOf(candidates[c]) !== -1) {
+                selectEl.selectedIndex = i;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function selectedKeyValue(fallback) {
+    const keySel = document.getElementById("key");
+    if (keySel && keySel.selectedIndex >= 0) {
+        return keySel.options[keySel.selectedIndex].value;
+    }
+    return fallback;
+}
+
+function selectedScaleLabel(fallback) {
+    const scaleSel = getScaleSelect();
+    if (scaleSel && scaleSel.selectedIndex >= 0) {
+        return scaleSel.options[scaleSel.selectedIndex].text;
+    }
+    return fallback;
+}
+
+function clampOctave(n) {
+    const sel = document.getElementById("octave");
+    let min = -1;
+    let max = 10;
+    if (sel && sel.options.length) {
+        min = parseInt(sel.options[0].value, 10);
+        max = parseInt(sel.options[sel.options.length - 1].value, 10);
+    }
+    return Math.max(min, Math.min(max, n));
+}
+
+function applyModeForm(newKey, newScale, octaveDelta) {
+    const keySel = document.getElementById("key");
+    setSelectValue(keySel, newKey);
+    const scaleSel = getScaleSelect();
+    if (!setSelectValue(scaleSel, newScale)) {
+        setSelectValue(scaleSel, canonicalModeName(newScale));
+    }
+    const octSel = document.getElementById("octave");
+    if (octSel && octaveDelta) {
+        const next = clampOctave(parseInt(octSel.value, 10) + octaveDelta);
+        octSel.value = String(next);
+    }
+}
+
+let syncingOctaveFromMode = false;
+
+function resetAllTonicMidiFromOctave() {
+    // Ignore programmatic Octave updates from the mode wheel.
+    if (syncingOctaveFromMode) return;
+    document.querySelectorAll("table.chordtable").forEach(function (table) {
+        if (!table.querySelector(".mode-nav-col")) return;
+        table.removeAttribute("data-tonic-midi");
+        ensureTonicMidi(table);
+    });
+    updateModeNavState();
+}
+
+// Scientific octave from MIDI (C4 = 60 → 4). Used when the leftmost tonic
+// crosses a B↔C boundary so the Octave <select> tracks the first column.
+function scientificOctaveFromMidi(midi) {
+    return Math.floor(midi / 12) - 1;
+}
+
+function octaveSelectBounds() {
+    const sel = document.getElementById("octave");
+    let min = -1;
+    let max = 10;
+    if (sel && sel.options.length) {
+        min = parseInt(sel.options[0].value, 10);
+        max = parseInt(sel.options[sel.options.length - 1].value, 10);
+    }
+    return { min: min, max: max };
+}
+
+// Preview the next ◀/▶ step without mutating the table. Returns null when
+// the scale is unknown or the first-column tonic would leave the Octave
+// select range (into hypothetical C-2 on ◀, or C11 on ▶).
+function previewModeStep(direction) {
+    if (direction !== 1 && direction !== -1) return null;
+    const step = resolveModeStep(
+        currentScaleValue(), direction, storedModeIndex()
+    );
+    if (!step) return null;
+    const table = modeNavTables()[0];
+    if (!table) return null;
+    const notes = headerDegreeNotes(table);
+    if (notes.length < 2) return null;
+    const newNote = direction === 1
+        ? notes[1]
+        : notes[notes.length - 1];
+    const newMidi = stepTonicMidi(ensureTonicMidi(table), newNote, direction);
+    const oct = scientificOctaveFromMidi(newMidi);
+    const bounds = octaveSelectBounds();
+    if (oct < bounds.min || oct > bounds.max) return null;
+    return { step: step, newNote: newNote, newMidi: newMidi };
+}
+
+function modeStepAllowed(direction) {
+    return previewModeStep(direction) !== null;
+}
+
+function updateModeNavState() {
+    document.querySelectorAll(".mode-nav-btn").forEach(function (btn) {
+        const dir = parseInt(btn.getAttribute("data-mode-dir"), 10);
+        btn.disabled = !modeStepAllowed(dir);
+    });
+}
+
+function syncOctaveSelectToTonicMidi(tonicMidi) {
+    const octSel = document.getElementById("octave");
+    if (!octSel || isNaN(tonicMidi)) return;
+    const oct = clampOctave(scientificOctaveFromMidi(tonicMidi));
+    if (String(oct) === octSel.value) return;
+    syncingOctaveFromMode = true;
+    octSel.value = String(oct);
+    syncingOctaveFromMode = false;
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+    updateModeNavState();
+    const scaleSel = getScaleSelect();
+    if (scaleSel) {
+        scaleSel.addEventListener("change", updateModeNavState);
+    }
+    const octSel = document.getElementById("octave");
+    if (octSel) {
+        octSel.addEventListener("change", resetAllTonicMidiFromOctave);
+    }
+});
+
+// --- Mode wheel: column rotation ---
+// DOM shape (mode_nav tables): one <tbody>, no <thead>.
+//   first row: [0] Sonorities, [1] prev chrome, [2 .. 1+N] degree <th>, [2+N] next chrome
+//   other rows: [0] sonority label, [1 .. N] degree <td> (no chrome cells)
+function modeHeaderRow(table) {
+    return table.querySelector("tbody tr") || table.querySelector("tr");
+}
+
+function degreeColumnCount(table) {
+    const headRow = modeHeaderRow(table);
+    if (!headRow) return 0;
+    // children: sonority, prev chrome, degrees..., next chrome
+    return Math.max(0, headRow.children.length - 3);
+}
+
+function moveDegreeColumn(table, fromDeg, toDeg) {
+    const headRow = modeHeaderRow(table);
+    if (!headRow) return;
+    const bodyRows = Array.from(table.querySelectorAll("tbody tr")).filter(
+        function (tr) { return tr !== headRow; }
+    );
+    function moveInRow(tr, fromAbs, toAbs) {
+        const cell = tr.children[fromAbs];
+        if (!cell) return;
+        // Insert before the child currently at toAbs (moving right) or
+        // after removal index semantics: remove first, then re-index.
+        tr.removeChild(cell);
+        const ref = tr.children[toAbs] || null;
+        tr.insertBefore(cell, ref);
+    }
+    const n = degreeColumnCount(table);
+    // Header row: degrees live at 2 .. 1+N. Clamp the destination so the
+    // trailing ▶ chrome cell (index 2+N) is never displaced.
+    moveInRow(headRow, fromDeg + 2, Math.min(toDeg, n - 1) + 2);
+    bodyRows.forEach(function (tr) {
+        moveInRow(tr, fromDeg + 1, Math.min(toDeg, n - 1) + 1);
+    });
+}
+
+function degreeHeaderNote(cell) {
+    if (!cell) return "";
+    const p = cell.querySelector("p");
+    return (p ? p.textContent : cell.textContent).trim();
+}
+
+function refreshTonicChrome(table, newKey, newScaleName) {
+    table.querySelectorAll("th.basedone").forEach(function (th) {
+        th.classList.remove("basedone");
+    });
+    const headRow = modeHeaderRow(table);
+    const firstDeg = headRow.children[2];
+    if (firstDeg) firstDeg.classList.add("basedone");
+    // Prefer the Key <select> value (may be an enharmonic spelling) and the
+    // Scale option's slash label for the caption.
+    const displayKey = selectedKeyValue(newKey);
+    const displayScale = selectedScaleLabel(newScaleName);
+    table.id = displayKey;
+    const caption = table.querySelector("caption strong")
+        || table.querySelector("caption");
+    if (caption) {
+        const notes = [];
+        const n = degreeColumnCount(table);
+        for (let i = 0; i < n; i++) {
+            notes.push(degreeHeaderNote(headRow.children[i + 2]));
+        }
+        caption.textContent = displayKey + " " + displayScale + ": " + notes.join(", ");
+    }
+}
+
+function notePitchClass(noteName) {
+    const key = resolveNoteLookupKey(noteName);
+    if (!key) return null;
+    const freq = noteLookup[key];
+    if (!freq) return null;
+    const midi = freqToMidiNote(freq);
+    return midi === null ? null : ((midi % 12) + 12) % 12;
+}
+
+function headerDegreeNotes(table) {
+    const headRow = modeHeaderRow(table);
+    const n = degreeColumnCount(table);
+    const notes = [];
+    for (let i = 0; i < n; i++) {
+        notes.push(degreeHeaderNote(headRow.children[i + 2]));
+    }
+    return notes;
+}
+
+// Absolute MIDI for the leftmost tonic. Mode steps nudge this by scale
+// steps so ▶/◀ rise/fall gradually — we do NOT flip the Octave <select>.
+function ensureTonicMidi(table) {
+    const raw = table.getAttribute("data-tonic-midi");
+    if (raw !== null && raw !== "") {
+        const parsed = parseInt(raw, 10);
+        if (!isNaN(parsed)) return parsed;
+    }
+    const notes = headerDegreeNotes(table);
+    const pc = notes.length ? notePitchClass(notes[0]) : null;
+    const oct = parseInt(elValue("octave"), 10);
+    const midi = (pc === null || isNaN(oct))
+        ? 60
+        : 12 * (oct + 1) + pc;
+    table.setAttribute("data-tonic-midi", String(midi));
+    return midi;
+}
+
+function stepTonicMidi(oldMidi, newNoteName, direction) {
+    const newPc = notePitchClass(newNoteName);
+    if (newPc === null) return oldMidi;
+    const oldPc = ((oldMidi % 12) + 12) % 12;
+    if (direction === 1) {
+        let step = (newPc - oldPc + 12) % 12;
+        if (step === 0) step = 12;
+        return oldMidi + step;
+    }
+    let step = (oldPc - newPc + 12) % 12;
+    if (step === 0) step = 12;
+    return oldMidi - step;
+}
+
+function midiToFreq(midi) {
+    return afreq * Math.pow(2, (midi - 69) / 12);
+}
+
+// Left-to-right column roots always ascend from data-tonic-midi.
+function ascendingColumnRootFreq(table, colIndex) {
+    let midi = ensureTonicMidi(table);
+    const names = headerDegreeNotes(table);
+    const last = Math.max(0, Math.min(colIndex, names.length - 1));
+    for (let i = 1; i <= last; i++) {
+        const pc = notePitchClass(names[i]);
+        const prev = notePitchClass(names[i - 1]);
+        if (pc === null || prev === null) continue;
+        let step = (pc - prev + 12) % 12;
+        if (step === 0) step = 12;
+        midi += step;
+    }
+    return midiToFreq(midi);
+}
+
+function degreeColIndexForCell(cell) {
+    const tr = cell.closest ? cell.closest("tr") : null;
+    const table = cell.closest ? cell.closest("table.chordtable") : null;
+    if (!tr || !table) return 0;
+    const head = modeHeaderRow(table);
+    const abs = Array.prototype.indexOf.call(tr.children, cell);
+    if (abs < 0) return 0;
+    if (tr === head) return Math.max(0, abs - 2);
+    return Math.max(0, abs - 1);
+}
+
+function rotateMode(direction) {
+    if (direction !== 1 && direction !== -1) return;
+    // ◀ stops before first-column tonic would enter C-2 (below Octave min);
+    // ▶ stops before it would enter C11 (above Octave max).
+    const preview = previewModeStep(direction);
+    if (!preview) return;
+    const step = preview.step;
+    // Do NOT stopActiveChord() — sustain across rotate (same absolute pitches).
+    const tables = modeNavTables();
+    let newKey = null;
+    let newTonicMidi = null;
+    tables.forEach(function (table) {
+        const oldTonicMidi = ensureTonicMidi(table);
+        table.setAttribute("data-mode-index", String(step.newIndex));
+        const n = degreeColumnCount(table);
+        if (n < 2) return;
+        if (direction === 1) moveDegreeColumn(table, 0, n - 1);
+        else moveDegreeColumn(table, n - 1, 0);
+        const note = degreeHeaderNote(modeHeaderRow(table).children[2]);
+        if (note) newKey = note;
+        if (note) {
+            newTonicMidi = stepTonicMidi(oldTonicMidi, note, direction);
+            table.setAttribute("data-tonic-midi", String(newTonicMidi));
+        }
+    });
+    // Key/Scale first so caption can use slash labels / enharmonic Key values.
+    if (newKey) applyModeForm(newKey, step.neighbour, 0);
+    if (newTonicMidi !== null) syncOctaveSelectToTonicMidi(newTonicMidi);
+    tables.forEach(function (table) {
+        refreshTonicChrome(table, newKey, step.neighbour);
+    });
+    updateModeNavState();
+}
+
+document.addEventListener("click", function (event) {
+    const btn = event.target.closest ? event.target.closest(".mode-nav-btn") : null;
+    if (!btn || btn.disabled) return;
+    const dir = parseInt(btn.getAttribute("data-mode-dir"), 10);
+    if (dir === 1 || dir === -1) rotateMode(dir);
+});
 
 function rand(min, max) {
     return min + Math.random() * (max - min);
 }
 
+function elValue(id) {
+    const el = document.getElementById(id);
+    return el ? el.value : "";
+}
+
 function get_random_color() {
-    var h = rand(0, 360);
-    var s = rand(25, 75);
-    var l = rand(25, 75);
-    return 'hsl(' + h + ',' + s + '%,' + l + '%)';
+    const h = rand(0, 360);
+    const s = rand(25, 75);
+    const l = rand(25, 75);
+    return "hsl(" + h + "," + s + "%," + l + "%)";
 }
 
 
 // Here's some base frequencies for A4... B4.
 
-var afreq = 440; // Standard A440 tuning.
-var semitone = Math.pow(2, 1.0 / 12);
-var bflatfreq = afreq * semitone;
-var bfreq = bflatfreq * semitone;
+const afreq = 440; // Standard A440 tuning.
+const semitone = Math.pow(2, 1.0 / 12);
+const bflatfreq = afreq * semitone;
+const bfreq = bflatfreq * semitone;
 
 // Rather than going B4 (493.883 Hz) to C5 (523.251 Hz), we'll
 // double back to C4 (261.626 Hz). So our base frequencies
 // are from C4 to B4
 
-var cfreq = (bfreq * semitone) / 2.0;
-var csharpfreq = cfreq * semitone;
-var dfreq = csharpfreq * semitone;
-var eflatfreq = dfreq * semitone;
-var efreq = eflatfreq * semitone;
-var ffreq = efreq * semitone;
-var fsharpfreq = ffreq * semitone;
-var gfreq = fsharpfreq * semitone;
-var gsharpfreq = gfreq * semitone;
+const cfreq = (bfreq * semitone) / 2.0;
+const csharpfreq = cfreq * semitone;
+const dfreq = csharpfreq * semitone;
+const eflatfreq = dfreq * semitone;
+const efreq = eflatfreq * semitone;
+const ffreq = efreq * semitone;
+const fsharpfreq = ffreq * semitone;
+const gfreq = fsharpfreq * semitone;
+const gsharpfreq = gfreq * semitone;
 
 // Looking up notes to their frequencies
 
-var noteLookup = {"A": afreq,
+const noteLookup = {
+    "A": afreq,
     "A#": bflatfreq,
     "Bb": bflatfreq,
     "B": bfreq,
@@ -62,18 +506,38 @@ var noteLookup = {"A": afreq,
     "G": gfreq,
     "G#": gsharpfreq,
     "Ab": gsharpfreq,
-    };
+};
 
-// We may get Unicode flats and sharps, so we map them to the
-// hashes and lowercase bs...
+// Map Unicode accidentals to ASCII used by noteLookup / enharmonic table.
+// Includes double sharp (𝄪) and double flat (𝄫), and repeated ♯/♭ pairs.
 
-function flatandsharpreplace(note)
-{
-    return note.replace("\u266f", "#").replace("\u266d", "b");
+function flatandsharpreplace(note) {
+    return String(note || "")
+        .replace(/\u266f/g, "#")
+        .replace(/\u266d/g, "b")
+        .replace(/\u1d12a/g, "##")  // 𝄪
+        .replace(/\u1d12b/g, "bb"); // 𝄫
 }
 
-function multbysemitone(nosemitones)
-{
+// Resolve any spelling (including B♭♭ / F𝄪) to a noteLookup key.
+function resolveNoteLookupKey(noteName) {
+    if (!noteName) return null;
+    const raw = String(noteName);
+    const ascii = flatandsharpreplace(raw);
+    if (Object.prototype.hasOwnProperty.call(noteLookup, ascii)) return ascii;
+    if (Object.prototype.hasOwnProperty.call(noteLookup, raw)) return raw;
+    const mapped = KEY_ENHARMONIC_TO_SELECT[raw]
+        || KEY_ENHARMONIC_TO_SELECT[ascii];
+    if (!mapped) return null;
+    const mappedAscii = flatandsharpreplace(mapped);
+    if (Object.prototype.hasOwnProperty.call(noteLookup, mappedAscii)) {
+        return mappedAscii;
+    }
+    if (Object.prototype.hasOwnProperty.call(noteLookup, mapped)) return mapped;
+    return null;
+}
+
+function multbysemitone(nosemitones) {
     return Math.pow(semitone, nosemitones);
 }
 
@@ -81,56 +545,199 @@ function multbysemitone(nosemitones)
 // ADSR gain scheduling inspired by fukagai, LeafWindow:
 // https://www.leafwindow.com/en/digital-piano-with-web-audio-api-5-en/
 
-var audioCtx = null;
-var activeChordVoice = null;
+let audioCtx = null;
+let activeChordVoice = null;
+let midiAccess = null;
+let midiOutput = null;
+let midiReadyPromise = null;
+
+function midiEnabled() {
+    const el = document.getElementById("midi-out");
+    return !!(el && el.checked);
+}
+
+function setMidiStatus(text) {
+    const el = document.getElementById("midi-status");
+    if (el) {
+        el.textContent = text || "";
+    }
+}
+
+function freqToMidiNote(freq) {
+    if (!(freq > 0)) {
+        return null;
+    }
+    const note = Math.round(69 + 12 * Math.log2(freq / afreq));
+    return Math.max(0, Math.min(127, note));
+}
+
+function midiOutputLabel(output) {
+    return output.name || output.id || "MIDI output";
+}
+
+function midiOutputIsThrough(output) {
+    const label = midiOutputLabel(output).toLowerCase();
+    return label.indexOf("midi through") !== -1 || label.indexOf("midithrough") !== -1;
+}
+
+function midiOutputLooksLikeSynth(output) {
+    const label = midiOutputLabel(output).toLowerCase();
+    return (
+        label.indexOf("fluid") !== -1
+        || label.indexOf("synth") !== -1
+        || label.indexOf("timidity") !== -1
+        || label.indexOf("ti midity") !== -1
+        || label.indexOf("yoshimi") !== -1
+        || label.indexOf("hydrogen") !== -1
+    );
+}
+
+function listMidiOutputs(access) {
+    return Array.from(access.outputs.values());
+}
+
+function pickMidiOutput(access) {
+    const outputs = listMidiOutputs(access);
+    if (!outputs.length) {
+        return null;
+    }
+    const select = document.getElementById("midi-output");
+    if (select && select.value) {
+        const chosen = access.outputs.get(select.value);
+        if (chosen) {
+            return chosen;
+        }
+    }
+    const synths = outputs.filter(midiOutputLooksLikeSynth);
+    if (synths.length) {
+        return synths[0];
+    }
+    const nonThrough = outputs.filter(function (output) {
+        return !midiOutputIsThrough(output);
+    });
+    return nonThrough.length ? nonThrough[0] : outputs[0];
+}
+
+function refreshMidiOutputSelect(access) {
+    const select = document.getElementById("midi-output");
+    if (!select) {
+        return;
+    }
+    const outputs = listMidiOutputs(access);
+    const previous = select.value;
+    select.innerHTML = "";
+    if (!outputs.length) {
+        select.disabled = true;
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent = "No MIDI outputs";
+        select.appendChild(empty);
+        return;
+    }
+    select.disabled = false;
+    let preferredId = previous;
+    if (!preferredId || !access.outputs.get(preferredId)) {
+        const preferred = pickMidiOutput(access);
+        preferredId = preferred ? preferred.id : outputs[0].id;
+    }
+    for (let i = 0; i < outputs.length; i++) {
+        const output = outputs[i];
+        const option = document.createElement("option");
+        option.value = output.id;
+        option.textContent = midiOutputLabel(output);
+        if (output.id === preferredId) {
+            option.selected = true;
+        }
+        select.appendChild(option);
+    }
+}
+
+function syncMidiOutputFromUi() {
+    if (!midiAccess) {
+        midiOutput = null;
+        return null;
+    }
+    midiOutput = pickMidiOutput(midiAccess);
+    if (midiOutput) {
+        setMidiStatus("→ " + midiOutputLabel(midiOutput));
+    } else {
+        setMidiStatus("No MIDI output found");
+    }
+    return midiOutput;
+}
+
+function ensureMidiAccess() {
+    if (!navigator.requestMIDIAccess) {
+        return Promise.reject(new Error("Web MIDI is not supported in this browser"));
+    }
+    if (midiAccess) {
+        refreshMidiOutputSelect(midiAccess);
+        return Promise.resolve(syncMidiOutputFromUi());
+    }
+    if (!midiReadyPromise) {
+        midiReadyPromise = navigator.requestMIDIAccess({ sysex: false }).then(
+            function (access) {
+                midiAccess = access;
+                access.onstatechange = function () {
+                    refreshMidiOutputSelect(midiAccess);
+                    syncMidiOutputFromUi();
+                };
+                refreshMidiOutputSelect(access);
+                return syncMidiOutputFromUi();
+            },
+            function (err) {
+                midiReadyPromise = null;
+                throw err;
+            }
+        );
+    }
+    return midiReadyPromise;
+}
+
+function midiVelocityFromMidiVolume() {
+    const percent = parseFloat(elValue("midi-volume"));
+    if (isNaN(percent) || percent <= 0) {
+        return 0;
+    }
+    return Math.max(1, Math.min(127, Math.round((percent / 100.0) * 127)));
+}
+
+function sendMidiNoteOn(notes) {
+    if (!midiOutput || !notes.length) {
+        return;
+    }
+    const velocity = midiVelocityFromMidiVolume();
+    if (velocity <= 0) {
+        return;
+    }
+    for (let i = 0; i < notes.length; i++) {
+        midiOutput.send([0x90, notes[i], velocity]);
+    }
+}
+
+function sendMidiNoteOff(notes) {
+    if (!midiOutput || !notes.length) {
+        return;
+    }
+    for (let i = 0; i < notes.length; i++) {
+        midiOutput.send([0x80, notes[i], 0x40]);
+    }
+}
 
 function readEnvelopeParams() {
-    var volume = parseFloat($("#volume").val()) / 100.0;
-    var timeScale = parseFloat($("#time-scale").val());
+    const volume = parseFloat(elValue("volume")) / 100.0;
+    const timeScale = parseFloat(elValue("time-scale"));
     return {
         volume: volume,
-        attack: parseFloat($("#attack").val()) * timeScale,
-        decay: parseFloat($("#decay").val()) * timeScale,
-        sustain: parseFloat($("#sustain").val()),
-        release: parseFloat($("#release").val()) * timeScale,
-        holdMs: parseInt($("#notelength").val(), 10) || 0,
+        attack: parseFloat(elValue("attack")) * timeScale,
+        decay: parseFloat(elValue("decay")) * timeScale,
+        sustain: parseFloat(elValue("sustain")),
+        release: parseFloat(elValue("release")) * timeScale,
     };
 }
 
-function makeDriveCurve(amount) {
-    // amount in [0, 1]; soft asymmetric tanh grit (original; JSSynth-inspired idea only)
-    var n = 2048;
-    var curve = new Float32Array(n);
-    var drive = 1 + amount * 12;
-    var squash = 0.25 * amount;
-    for (var i = 0; i < n; i++) {
-        var x = (i * 2) / (n - 1) - 1;
-        var ceiling = x >= 0 ? 1 : 1 - squash;
-        curve[i] = ceiling * Math.tanh((drive * x) / ceiling);
-    }
-    return curve;
-}
-
-function createNoiseBuffer() {
-    var sampleRate = audioCtx.sampleRate;
-    var length = sampleRate * 2;
-    var buffer = audioCtx.createBuffer(1, length, sampleRate);
-    var data = buffer.getChannelData(0);
-    for (var i = 0; i < length; i++) {
-        data[i] = Math.random() * 2 - 1;
-    }
-    return buffer;
-}
-
 function createToneSource(wavetype, frequency) {
-    if (wavetype === "noise") {
-        var noise = audioCtx.createBufferSource();
-        noise.buffer = createNoiseBuffer();
-        noise.loop = true;
-        // frequency unused for noise; kept for call-site symmetry
-        return noise;
-    }
-    var oscillator = audioCtx.createOscillator();
+    const oscillator = audioCtx.createOscillator();
     oscillator.type = wavetype;
     oscillator.frequency.value = frequency;
     return oscillator;
@@ -145,24 +752,46 @@ function scheduleAttackDecaySustain(gainNode, tPressed, env) {
     gainNode.gain.setTargetAtTime(
         env.sustain * env.volume,
         tPressed + env.attack,
-        env.decay
+        Math.max(env.decay, 0.001)
     );
 }
 
-function scheduleRelease(gainNode, sources, tReleased, releaseDuration) {
-    gainNode.gain.cancelScheduledValues(tReleased);
-    gainNode.gain.setValueAtTime(gainNode.gain.value, tReleased);
-    gainNode.gain.linearRampToValueAtTime(0, tReleased + releaseDuration);
-    var stopAt = tReleased + releaseDuration + 0.05;
-    for (var i = 0; i < sources.length; i++) {
+function scheduleRelease(gainNode, sources, tReleased, releaseDuration, levelAtRelease) {
+    // Advance-scheduling used to call setValueAtTime(gain.value), but at note-on
+    // time .value is still ~0, so release snapped to silence and clicked.
+    const releaseSecs = Math.max(releaseDuration, 0.02);
+    const param = gainNode.gain;
+    if (typeof param.cancelAndHoldAtTime === "function") {
+        param.cancelAndHoldAtTime(tReleased);
+    } else {
+        const holdLevel = (typeof levelAtRelease === "number")
+            ? levelAtRelease
+            : param.value;
+        param.cancelScheduledValues(tReleased);
+        param.setValueAtTime(Math.max(holdLevel, 0), tReleased);
+    }
+    param.linearRampToValueAtTime(0, tReleased + releaseSecs);
+    const stopAt = tReleased + releaseSecs + 0.05;
+    for (let i = 0; i < sources.length; i++) {
         sources[i].stop(stopAt);
+    }
+    return releaseSecs;
+}
+
+function restoreChordFlash(voice) {
+    if (!voice || voice.flashRestored || !voice.nodeChildren) {
+        return;
+    }
+    voice.flashRestored = true;
+    const saved = voice.savedInlineColors || [];
+    for (let i = 0; i < voice.nodeChildren.length; i++) {
+        // "" clears the inline flash so stylesheet hover / zebra apply again.
+        voice.nodeChildren[i].style.backgroundColor = saved[i] || "";
     }
 }
 
 function finishChordVoice(voice) {
-    if (voice.nodechild) {
-        voice.nodechild.css({"background-color": voice.color});
-    }
+    restoreChordFlash(voice);
     if (activeChordVoice === voice) {
         activeChordVoice = null;
     }
@@ -172,445 +801,939 @@ function stopActiveChord() {
     if (!activeChordVoice) {
         return;
     }
-    var voice = activeChordVoice;
+    const voice = activeChordVoice;
     activeChordVoice = null;
-    var tReleased = audioCtx.currentTime;
-    scheduleRelease(voice.gainer, voice.sources, tReleased, voice.env.release);
-    window.setTimeout(function() {
+    // Reset cell colour immediately on release; do not wait for the audio
+    // release tail (a delayed restore was also racing the next press).
+    restoreChordFlash(voice);
+    if (voice.midiNotes && voice.midiNotes.length) {
+        sendMidiNoteOff(voice.midiNotes);
+    }
+    const tReleased = audioCtx.currentTime;
+    const releaseSecs = scheduleRelease(
+        voice.gainer, voice.sources, tReleased, voice.env.release
+    );
+    window.setTimeout(function () {
         finishChordVoice(voice);
-    }, (voice.env.release + 0.1) * 1000);
+    }, (releaseSecs + 0.1) * 1000);
 }
 
-$(document).ready(function(){
-    $(".chordy").click(PlayToooon);
+// Pointer delegation: listeners live on .app-content (press) and document
+// (release), so cells keep working however the mode wheel moves them.
+// Capture may be lost when columns move; the voice stays sounding until
+// pointerup/pointercancel (or keyboard release in Task 2).
+// Mode-nav chrome (.mode-nav-col / .mode-nav-btn) is never a .chordy.
+let activeChordPointerId = null;
+
+function chordyFromEventTarget(target) {
+    const el = target && target.closest ? target.closest(".chordy") : null;
+    if (!el || el.classList.contains("mode-nav-col")) return null;
+    if (target.closest(".mode-nav-btn")) return null;
+    return el;
+}
+
+function onChordPointerDown(event) {
+    const cell = chordyFromEventTarget(event.target);
+    if (!cell) {
+        return;
+    }
+    if (event.pointerType === "mouse" && event.button !== 0) {
+        return;
+    }
+    event.preventDefault();
+    try {
+        cell.setPointerCapture(event.pointerId);
+    } catch (err) {
+        // Capture is optional; release is also caught at document level.
+    }
+    activeChordPointerId = event.pointerId;
+    startChordVoice(cell);
+}
+
+function onChordPointerRelease(event) {
+    if (!activeChordVoice) {
+        return;
+    }
+    // Ignore other fingers/pointers; only the pointer that started the chord stops it.
+    if (activeChordPointerId !== null && event.pointerId !== activeChordPointerId) {
+        return;
+    }
+    if (event.type === "pointerup" && event.pointerType === "mouse" && event.button !== 0) {
+        return;
+    }
+    activeChordPointerId = null;
+    stopActiveChord();
+}
+
+function shortcutTargetIsEditable(el) {
+    if (!el || el === document.body) return false;
+    const tag = (el.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "select" || tag === "textarea") return true;
+    if (el.isContentEditable) return true;
+    return false;
+}
+
+function onChordKeyDown(event) {
+    if (event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (shortcutTargetIsEditable(event.target)) return;
+
+    if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        rotateMode(-1);
+        return;
+    }
+    if (event.key === "ArrowRight") {
+        event.preventDefault();
+        rotateMode(1);
+        return;
+    }
+    if (event.key === "Escape" || event.key === " " || event.key === "Spacebar") {
+        if (!activeChordVoice) return;
+        event.preventDefault();
+        activeChordPointerId = null;
+        stopActiveChord();
+    }
+}
+
+function onMidiCheckboxChange() {
+    const select = document.getElementById("midi-output");
+    if (!midiEnabled()) {
+        setMidiStatus("");
+        if (select) {
+            select.disabled = true;
+        }
+        return;
+    }
+    if (!navigator.requestMIDIAccess) {
+        setMidiStatus("Web MIDI not supported here");
+        return;
+    }
+    setMidiStatus("Requesting MIDI…");
+    ensureMidiAccess().then(function (output) {
+        if (!midiEnabled()) {
+            return;
+        }
+        if (!output) {
+            setMidiStatus("No MIDI output found");
+        }
+    }).catch(function (err) {
+        setMidiStatus(err && err.message ? err.message : "MIDI access denied");
+    });
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+    const chordRoot = document.querySelector(".app-content") || document;
+    chordRoot.addEventListener("pointerdown", onChordPointerDown);
+    // Capture may be lost when columns move; do not treat that as release.
+    // The voice stays sounding until pointerup/pointercancel (or keyboard
+    // release in Task 2).
+    ["pointerup", "pointercancel"].forEach(function (type) {
+        document.addEventListener(type, onChordPointerRelease);
+    });
+    document.addEventListener("keydown", onChordKeyDown);
+    const midiCheckbox = document.getElementById("midi-out");
+    if (midiCheckbox) {
+        midiCheckbox.addEventListener("change", onMidiCheckboxChange);
+    }
+    const midiSelect = document.getElementById("midi-output");
+    if (midiSelect) {
+        midiSelect.addEventListener("change", function () {
+            if (midiAccess) {
+                syncMidiOutputFromUi();
+            }
+        });
+    }
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 });
 
-function PlayToooon()
-{
+function startChordVoice(cell) {
     if (audioCtx.state === "suspended") {
         audioCtx.resume();
     }
 
     stopActiveChord();
 
-    var basedone = $(".basedone:first").attr('id').split("-")[0];
-    basedone = flatandsharpreplace(basedone);
-    var basepitch = noteLookup[basedone];
+    const basedoneEl = document.querySelector(".basedone");
+    let basedone = basedoneEl ? basedoneEl.id.split("-")[0] : "";
+    basedone = resolveNoteLookupKey(basedone) || flatandsharpreplace(basedone);
+    const basepitch = noteLookup[basedone];
 
-    var nodechild = $(this).children();
-    var color = nodechild.css("background-color");
-    nodechild.css({"background-color": get_random_color()});
-
-    var env = readEnvelopeParams();
-    var wavetype = $("#waveform").val().toLowerCase();
-    var pitch = $("#octave").val() - 4;
-
-    var chordinformation = this.id.split("-");
-    var basenote = chordinformation[0];
-    var chordlength = chordinformation.length - 1;
-    var sourcearray = new Array(chordlength);
-    basenote = flatandsharpreplace(basenote);
-    var chordpitch = noteLookup[basenote];
-
-    var boost = 1.0;
-    if (chordpitch < basepitch) {
-        boost = 2.0;
+    const nodeChildren = Array.from(cell.children);
+    // Save prior *inline* colours only (not computed). Computed often looks
+    // like transparent and writing that back as inline blocks CSS hover.
+    const savedInlineColors = [];
+    for (let c = 0; c < nodeChildren.length; c++) {
+        savedInlineColors.push(nodeChildren[c].style.backgroundColor);
+    }
+    const flashColor = get_random_color();
+    for (let c = 0; c < nodeChildren.length; c++) {
+        nodeChildren[c].style.backgroundColor = flashColor;
     }
 
-    var compressor = audioCtx.createDynamicsCompressor();
-    var gainer = audioCtx.createGain();
+    const env = readEnvelopeParams();
+    const wavetype = elValue("waveform").toLowerCase();
+
+    const chordinformation = cell.id.split("-");
+    let basenote = chordinformation[0];
+    const chordlength = chordinformation.length - 1;
+    const sourcearray = new Array(chordlength);
+    basenote = resolveNoteLookupKey(basenote) || flatandsharpreplace(basenote);
+
+    // Register: ascend left→right from the table's tracked tonic MIDI so
+    // mode-wheel steps rise/fall by scale degrees without Octave flips.
+    const table = cell.closest ? cell.closest("table.chordtable") : null;
+    const colIndex = degreeColIndexForCell(cell);
+    let rootFreq;
+    if (table && degreeColumnCount(table) > 0) {
+        rootFreq = ascendingColumnRootFreq(table, colIndex);
+    } else {
+        const pitch = elValue("octave") - 4;
+        let boost = 1.0;
+        if (noteLookup[basenote] < basepitch) boost = 2.0;
+        rootFreq = noteLookup[basenote] * Math.pow(2, pitch) * boost;
+    }
+
+    const compressor = audioCtx.createDynamicsCompressor();
+    const gainer = audioCtx.createGain();
     gainer.gain.value = 0.0;
+    compressor.connect(gainer);
     gainer.connect(audioCtx.destination);
 
-    var raw = parseFloat($("#drive").val());
-    var driveAmount = isNaN(raw) ? 0 : raw / 100.0;
-
-    for (var i = 0; i < chordlength; i++) {
-        var frequency = chordpitch
-            * multbysemitone(Number(chordinformation[i + 1]))
-            * Math.pow(2, pitch)
-            * boost;
-        var source = createToneSource(wavetype, frequency);
+    const midiNoteSet = {};
+    const midiNotes = [];
+    for (let i = 0; i < chordlength; i++) {
+        const frequency = rootFreq
+            * multbysemitone(Number(chordinformation[i + 1]));
+        const source = createToneSource(wavetype, frequency);
         source.connect(compressor);
         sourcearray[i] = source;
+        const midiNote = freqToMidiNote(frequency);
+        if (midiNote !== null && !midiNoteSet[midiNote]) {
+            midiNoteSet[midiNote] = true;
+            midiNotes.push(midiNote);
+        }
     }
 
-    if (driveAmount > 0) {
-        var shaper = audioCtx.createWaveShaper();
-        shaper.curve = makeDriveCurve(driveAmount);
-        shaper.oversample = "2x";
-        var makeup = audioCtx.createGain();
-        makeup.gain.value = 1 / (1 + driveAmount * 0.6);
-        compressor.connect(shaper);
-        shaper.connect(makeup);
-        makeup.connect(gainer);
-    } else {
-        compressor.connect(gainer);
-    }
-
-    var tPressed = audioCtx.currentTime;
+    const tPressed = audioCtx.currentTime;
     scheduleAttackDecaySustain(gainer, tPressed, env);
 
-    for (var j = 0; j < chordlength; j++) {
+    for (let j = 0; j < chordlength; j++) {
         sourcearray[j].start(tPressed);
     }
 
-    var tRelease = tPressed + env.attack + env.decay + (env.holdMs / 1000.0);
-    scheduleRelease(gainer, sourcearray, tRelease, env.release);
-
-    var voice = {
+    const voice = {
         gainer: gainer,
         sources: sourcearray,
-        nodechild: nodechild,
-        color: color,
+        nodeChildren: nodeChildren,
+        savedInlineColors: savedInlineColors,
+        flashRestored: false,
         env: env,
+        midiNotes: midiNotes,
     };
     activeChordVoice = voice;
 
-    window.setTimeout(function() {
-        finishChordVoice(voice);
-    }, ((tRelease - tPressed) + env.release + 0.1) * 1000);
+    if (midiEnabled() && midiNotes.length) {
+        ensureMidiAccess().then(function (output) {
+            if (!output || activeChordVoice !== voice) {
+                return;
+            }
+            sendMidiNoteOn(midiNotes);
+        }).catch(function (err) {
+            setMidiStatus(err && err.message ? err.message : "MIDI access denied");
+        });
+    }
 }
-</script>
+  </script>
 {% endblock %}
 {% block body_class %}template-chordgenerator{% endblock %}
 {% block main %}
-<div class="app-content">
-<p>Chord Generator is an application that allows you to look up the chords on your favorite musical scale.
-Not only can you read what the chords are, you can <em>hear</em> them - just by clicking on their cells.
-For more information about how it works, see the <a href="#doc">documentation</a> below.</p>
-<form id="fontchoice" action="." method="get" class="inline">
-<fieldset>
-<legend>Choose a scale to find the chords it contains.</legend>
-<label for="key">Key</label>
-
-<select id="key" name="key">
-{% for key in keys %}
-    <option {% if key == chosenkey %}selected="selected"{% endif %} value="{{ key }}">{{ key }}</option>
-{% endfor %}
-</select>
-
-<label for="scale">Scale</label>
-
-<select id="scale" name="scales" >
-{% for scale in scales %}
-    <option {% if scale == chosenscale %}selected="selected"{% endif %} value="{{ scale }}">{{ scale }}</option>
-{% endfor %}
-</select>
-<label for="asciif">ASCII friendly</label>
-<input type="checkbox"
- name="asciif" value="asciif" id="asciif" {% if asciiselect %}checked="checked"{% endif %}/>
-<input type="submit" value="Submit" class="button"/>
-</fieldset>
-</form>
-<h3>Results</h3>
-<p>Here are the chords derived from the scale. Click on any cell to hear it played.</p>
-<fieldset><legend>Audio Controls</legend>
-<div class="row">
-<div class="col-md-7">
-<label for="volume">Volume (%):</label>
-0 <input type="range" name="volume" id="volume" value="20" min="0" max="100" /> 100</div>
-<label for="notelength">Hold time (ms):</label>
-0 <input type="range" name="notelength" id="notelength" value="2000" min="0" max="10000" step="50" /> 10000
-</div>
-<div class="row">
-<div class="col-md-6">
-<label for ="waveform">Waveform:</label>
-<select id="waveform" name = "waveforms">
-<option value="Sine" selected="selected">Sine</option>
-<option value="Square">Square</option>
-<option value="Sawtooth">Sawtooth</option>
-<option value="Triangle">Triangle</option>
-<option value="Noise">Noise</option>
-</select>
-</div>
-<label for ="octave">Octave:</label>
-<select id="octave" name = "octave">
-<option value="-1">C-1 (8.176 Hz) - B-1 (15.434 Hz)</option>
-<option value="0">C0 (16.352 Hz) - B0 (30.868 Hz)</option>
-<option value="1">C1 (32.703 Hz) - B1 (61.735 Hz)</option>
-<option value="2">C2 (65.406 Hz) - B2 (123.47 Hz)</option>
-<option value="3">C3 (130.81 Hz) - B3 (246.94 Hz)</option>
-<option value="4" selected="selected">C4 (261.63 Hz) - B4 (493.88 Hz)</option>
-<option value="5">C5 (523.25 Hz) - B5 (987.77 Hz)</option>
-<option value="6">C6 (1046.5 Hz) - B6 (1975.5 Hz)</option>
-<option value="7">C7 (2093.0 Hz) - B7 (3951.1 Hz)</option>
-<option value="8">C8 (4186.0 Hz) - B8 (7902.1 Hz)</option>
-<option value="9">C9 (8372.0 Hz) - B9 (15804.3 Hz)</option>
-<option value="10">C10 (16744.0 Hz) - B10 (31608.5 Hz)</option>
-</select>
-</div>
-<div class="row">
-<div class="col-md-6">
-<label for="drive">Drive (%):</label>
-0 <input type="range" name="drive" id="drive" value="0" min="0" max="100" /> 100
-</div>
-</div>
-<p class="envelope-note">Drive is a soft Waveshaper (bypassed at 0). Idea inspired by
-<a href="https://jssynth.xyz/">JSSynth</a> by Daniel Schulz — implemented independently.</p>
-<fieldset>
-<legend>Envelope (ADSR)</legend>
-<p class="envelope-note">Gain envelope adapted from
-<a href="https://www.leafwindow.com/en/digital-piano-with-web-audio-api-5-en/">fukagai&apos;s Web Audio ADSR tutorial</a>
-(LeafWindow). Slider ratios are multiplied by Time scale.</p>
-<div class="row">
-<div class="col-md-6">
-<label for="attack">Attack (time):</label>
-0 <input type="range" id="attack" name="attack" min="0" max="1" step="0.01" value="0.1" /> 100%
-</div>
-<div class="col-md-6">
-<label for="decay">Decay (time):</label>
-0 <input type="range" id="decay" name="decay" min="0" max="1" step="0.01" value="0.2" /> 100%
-</div>
-</div>
-<div class="row">
-<div class="col-md-6">
-<label for="sustain">Sustain (level):</label>
-0 <input type="range" id="sustain" name="sustain" min="0" max="1" step="0.01" value="0.7" /> 100%
-</div>
-<div class="col-md-6">
-<label for="release">Release (time):</label>
-0 <input type="range" id="release" name="release" min="0" max="1" step="0.01" value="0.3" /> 100%
-</div>
-</div>
-<div class="row">
-<div class="col-md-6">
-<label for="time-scale">Time scale (s):</label>
-0 <input type="range" id="time-scale" name="time-scale" min="0" max="2" step="0.01" value="1.0" /> 2
-</div>
-</div>
-</fieldset>
-</fieldset>
-{% if asciiselect %}
-{{ scaletable|chordtabletag:1 }}
-{% else %}
-{{ scaletable|chordtabletag:0 }}
-{% endif %}
-     <h2 id="doc">Documentation</h2>
+  <div class="app-content">
+    <p>
+      Chord Generator is an application that allows you to look up the chords on your favourite musical scale.
+      Not only can you read what the chords are, you can <em>hear</em> them, by pressing your mouse down on
+      a cell to play, and releasing to stop.
+      For more information about how it works, see the <a href="#doc">documentation</a> below.
+    </p>
+    <form id="fontchoice" action="." method="get" class="inline">
+      <fieldset>
+        <legend>Choose a scale to find the chords it contains.</legend>
+        <div class="row">
+          <div class="col-md-6 scale-form-controls">
+            <label for="key">Key</label>
+            <select id="key" name="key">
+              {% for key in keys %}
+                <option {% if key == chosenkey %}selected="selected"{% endif %}
+                        value="{{ key }}">{{ key }}</option>
+              {% endfor %}
+            </select>
+            <label for="scale">Scale</label>
+            <select id="scale" name="scales">
+              {% for scale in scales %}
+                <option {% if scale.value == chosenscale %}selected="selected"{% endif %}
+                        value="{{ scale.value }}">{{ scale.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label for="octave">Octave</label>
+            <select id="octave" name="octave">
+              <option value="-1"
+                      {% if chosenoctave == -1 %}selected="selected"{% endif %}>C-1 (8.176 Hz) - B-1 (15.434 Hz)</option>
+              <option value="0"
+                      {% if chosenoctave == 0 %}selected="selected"{% endif %}>C0 (16.352 Hz) - B0 (30.868 Hz)</option>
+              <option value="1"
+                      {% if chosenoctave == 1 %}selected="selected"{% endif %}>C1 (32.703 Hz) - B1 (61.735 Hz)</option>
+              <option value="2"
+                      {% if chosenoctave == 2 %}selected="selected"{% endif %}>C2 (65.406 Hz) - B2 (123.47 Hz)</option>
+              <option value="3"
+                      {% if chosenoctave == 3 %}selected="selected"{% endif %}>C3 (130.81 Hz) - B3 (246.94 Hz)</option>
+              <option value="4"
+                      {% if chosenoctave == 4 %}selected="selected"{% endif %}>C4 (261.63 Hz) - B4 (493.88 Hz)</option>
+              <option value="5"
+                      {% if chosenoctave == 5 %}selected="selected"{% endif %}>C5 (523.25 Hz) - B5 (987.77 Hz)</option>
+              <option value="6"
+                      {% if chosenoctave == 6 %}selected="selected"{% endif %}>C6 (1046.5 Hz) - B6 (1975.5 Hz)</option>
+              <option value="7"
+                      {% if chosenoctave == 7 %}selected="selected"{% endif %}>C7 (2093.0 Hz) - B7 (3951.1 Hz)</option>
+              <option value="8"
+                      {% if chosenoctave == 8 %}selected="selected"{% endif %}>C8 (4186.0 Hz) - B8 (7902.1 Hz)</option>
+              <option value="9"
+                      {% if chosenoctave == 9 %}selected="selected"{% endif %}>C9 (8372.0 Hz) - B9 (15804.3 Hz)</option>
+              <option value="10"
+                      {% if chosenoctave == 10 %}selected="selected"{% endif %}>C10 (16744.0 Hz) - B10 (31608.5 Hz)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div class="col-md-6">
+            <span class="sonority-priority" role="group" aria-label="Sonorities">
+              <span class="sonority-priority-label">Sonorities</span>
+              <label>
+                <input type="radio"
+                       name="priority"
+                       value="essential"
+                       {% if chosenpriority == "essential" %}checked="checked"{% endif %} />
+                Essential
+              </label>
+              <label>
+                <input type="radio"
+                       name="priority"
+                       value="important"
+                       {% if chosenpriority == "important" %}checked="checked"{% endif %} />
+                Important
+              </label>
+              <label>
+                <input type="radio"
+                       name="priority"
+                       value="all"
+                       {% if chosenpriority == "all" %}checked="checked"{% endif %} />
+                All
+              </label>
+            </span>
+          </div>
+          <div class="col-md-6 scale-form-actions">
+            <label for="asciif" class="scale-form-check">
+              <input type="checkbox"
+                     name="asciif"
+                     value="asciif"
+                     id="asciif"
+                     {% if asciiselect %}checked="checked"{% endif %} />
+              ASCII friendly
+            </label>
+            <input type="submit" value="Submit" class="button" />
+          </div>
+        </div>
+      </fieldset>
+    </form>
+    <h3>Results</h3>
+    <p>Here are the chords derived from the scale. Press and hold any cell to hear it played; release to stop.</p>
+    <fieldset>
+      <legend>Audio Controls</legend>
+      <div class="row">
+        <div class="col-md-6">
+          <label for="volume">Volume (%):</label>
+          0
+          <input type="range" name="volume" id="volume" value="20" min="0" max="100" />
+          100
+        </div>
+        <div class="col-md-6">
+          <label for="midi-volume">MIDI volume (%):</label>
+          0
+          <input type="range"
+                 name="midi-volume"
+                 id="midi-volume"
+                 value="80"
+                 min="0"
+                 max="100" />
+          100
+        </div>
+      </div>
+      <div class="row audio-selects-row">
+        <div class="col-md-6 audio-control-stack">
+          <label for="waveform">Waveform:</label>
+          <select id="waveform" name="waveforms">
+            <option value="Sine" selected="selected">Sine</option>
+            <option value="Square">Square</option>
+            <option value="Sawtooth">Sawtooth</option>
+            <option value="Triangle">Triangle</option>
+          </select>
+        </div>
+        <div class="col-md-6 audio-control-stack">
+          <label for="midi-out">
+            <input type="checkbox" name="midi-out" id="midi-out" value="1" />
+            MIDI out
+          </label>
+          <label for="midi-output" class="sr-only">MIDI destination</label>
+          <select id="midi-output" name="midi-output" disabled="disabled">
+            <option value="">Enable MIDI out to choose a port</option>
+          </select>
+          <div id="midi-status" class="midi-status envelope-note" aria-live="polite"></div>
+        </div>
+      </div>
+      <fieldset>
+        <legend>Envelope (ADSR)</legend>
+        <p class="envelope-note">
+          Gain envelope adapted from
+          <a href="https://www.leafwindow.com/en/digital-piano-with-web-audio-api-5-en/">fukagai&apos;s Web Audio ADSR tutorial</a>
+          (LeafWindow). Slider ratios are multiplied by Time scale.
+        </p>
+        <div class="row">
+          <div class="col-md-6">
+            <label for="attack">Attack (time):</label>
+            0
+            <input type="range"
+                   id="attack"
+                   name="attack"
+                   min="0"
+                   max="1"
+                   step="0.01"
+                   value="0.1" />
+            100%
+          </div>
+          <div class="col-md-6">
+            <label for="decay">Decay (time):</label>
+            0
+            <input type="range"
+                   id="decay"
+                   name="decay"
+                   min="0"
+                   max="1"
+                   step="0.01"
+                   value="0.2" />
+            100%
+          </div>
+        </div>
+        <div class="row">
+          <div class="col-md-6">
+            <label for="sustain">Sustain (level):</label>
+            0
+            <input type="range"
+                   id="sustain"
+                   name="sustain"
+                   min="0"
+                   max="1"
+                   step="0.01"
+                   value="0.7" />
+            100%
+          </div>
+          <div class="col-md-6">
+            <label for="release">Release (time):</label>
+            0
+            <input type="range"
+                   id="release"
+                   name="release"
+                   min="0"
+                   max="1"
+                   step="0.01"
+                   value="0.3" />
+            100%
+          </div>
+        </div>
+        <div class="row">
+          <div class="col-md-6">
+            <label for="time-scale">Time scale (s):</label>
+            0
+            <input type="range"
+                   id="time-scale"
+                   name="time-scale"
+                   min="0"
+                   max="2"
+                   step="0.01"
+                   value="1.0" />
+            2
+          </div>
+        </div>
+      </fieldset>
+    </fieldset>
+    {% if asciiselect %}
+      {{ scaletable|chordtabletag:1 }}
+    {% else %}
+      {{ scaletable|chordtabletag:0 }}
+    {% endif %}
+    <h2 id="doc">Documentation</h2>
     <h3>What is Chord Generator?</h3>
-    <p><strong>Chord Generator</strong> is a application for enumerating all
-    possible chords in a selected scale. In particular, <strong>Chord Generator</strong>
-    will show what the chord is for a given <em>chord type</em> and <em>position</em>, if
-    such a chord exists. This app even allows you to hear the chord by clicking on the cell.</p>
+    <p>
+      <strong>Chord Generator</strong> is an application for enumerating the
+      possible chords in a selected scale. In particular, <strong>Chord Generator</strong>
+      will show what the chord is for a given <em>chord type</em> and <em>position</em>, if
+      such a chord exists. This app even allows you to hear the chord by pressing and holding the cell.
+    </p>
     <h3>Usage</h3>
-    <p>There are two set of controls for <strong>Chord Generator</strong>. The main set,
-    &quot;Choose a scale to find the chords it contains&quot;, allows you to select a scale for analysis:</p>
-    <ul><li><strong>Key</strong>: This sets the root note for the scale. Select from C, C♯, D♭ and all up to B.</li>
-    <li><strong>Scale</strong>: This sets the scale under study. There are plenty to choose from, such as
-    Major, Dorian (a mode of the Major), and Harmonic Minor. For a listing of all the scales used in the app,
-    see the <a href="#allthescales">appendix</a></li>
-    <li><strong>ASCII friendly</strong>: By default, the app prints out the Unicode character
-    "♭" for the flat symbol and "♯" for the sharp symbol. If these are displayed as blocks, it
-    probably it means you are using an browser like IE6. Click "ASCII friendly" to see ASCII
-    equivalents like "b" and "#".</li></ul>
+    <p>
+      There are two sets of controls for <strong>Chord Generator</strong>. The main set,
+      &quot;Choose a scale to find the chords it contains&quot;, allows you to select a scale for analysis:
+    </p>
+    <ul>
+      <li><strong>Key</strong>: This sets the root note for the scale. Select from C, C♯, D♭ and all up to B.</li>
+      <li>
+        <strong>Scale</strong>: This sets the scale under study. There are plenty to choose from, such as
+        Major, Dorian (a mode of the Major), and Harmonic Minor. For a listing of all the scales used in the app,
+        see the <a href="#listscales">appendix</a>.
+      </li>
+      <li>
+        <strong>Octave</strong>: This sets the octave range for the chord roots (C<em>n</em>–B<em>n</em>).
+        The default is 4 for  C4–B4 (261.53Hz to 493.88 Hz).
+      </li>
+      <li>
+        <strong>ASCII friendly</strong>: By default, the app prints out the Unicode character
+        "♭" for the flat symbol and "♯" for the sharp symbol. If these are displayed as blocks, it
+        probably means you are using a browser like IE6. Click "ASCII friendly" to see ASCII
+        equivalents like "b" and "#".
+      </li>
+      <li>
+        <strong>Sonorities</strong>: The set of chord types or <em>sonorities</em> used for generating and displaying scales.
+        Chord Generator start with the compact default of <em>Essential</em>, but users can choose to expand to
+        <em>Important</em> or <em>All</em>. Stick with <em>Essential</em> for a leaner table of more interesting chord variations.
+      </li>
+    </ul>
     <h3>Results</h3>
     <p><strong>Chord Generator</strong> generates a table organised as follows:</p>
-    <ul><li>The left hand column shows different <em>chord types</em>. <em>Triads</em> are three note chords,
-    where the 1st, 3rd and 5th notes are chosen from a scale starting from a position in that scale.
-    <em>Sevenths</em> are when the 1st, 3rd, 5th and 7th notes are chosen from a scale starting from
-    a position in that scale. For more explanation about how the term <em>chord types</em> are used,
-    see the <a href="#chordtypes">explanation in the appendix</a>.</li>
-    <li>The top row indicates the starting position of the chord in the scale. The first position in a C major scale
-    is "C", the second position is a "D", and so on. Roman numerals are used to indicate position.</li>
-    <li>The intersection of a column and a row show the name of chord for that position and that
-    chord type. It also shows the abbreviation and the notes that make it up.</li></ul>
-    <p>Let's take the C major scale as an example.</p>
-    <ol><li>The first triad is C, E, G – a major chord, or "maj" for short.</li>
-    <li>The second and third chords are D, F, A and E, G, B – D minor and E minor chords.</li>
-    <li>The fourth and fifth triads are F, A, C and G, B, D – F major and G major chords.</li>
-    <li>The sixth is A, C, E – A minor. The seventh – B, D, F is what I call "Diminished Fifth".
-    This should not be confused with "Diminished Seventh", which is a different chord.</li></ol>
-    <p>The default shows the chords for the C major scale, with &quot;ASCII Friendly&quot; mode turned off.</p>
-     <h3>Audio</h3>
-    <p><strong>Chord Generator</strong> (as of version 0.7) not only allows you to read the chords
-    in a given scale, it allows you to hear them as well. Simply click on a cell, and the browser –
-    assuming you are using the right browser – will play the chord contained herein. The parameters for
-    the sound are set in &quot;Audio Controls&quot;, the supplementary control set for this app:</p>
-    <ul><li><strong>Volume</strong>: From 0% (silence) to 100% (peak gain during the attack phase).</li>
-    <li><strong>Hold time</strong>: How long (in milliseconds) the chord stays at the sustain level after attack and decay, before the release phase.</li>
-    <li><strong>Waveform</strong>: The shape of the tones used for the chords. The default is
-    &quot;Sine&quot; (extremely mellow, with no supplementary harmonics), but other choices are
-    &quot;Triangle&quot;, &quot;Sawtooth&quot;, &quot;Square&quot;, and &quot;Noise&quot; (white noise buffer).</li>
-    <li><strong>Drive</strong>: Soft distortion amount (0% = bypass / clean). Mild grit when raised. Inspired by
-    <a href="https://jssynth.xyz/">JSSynth</a>; not a copy of that project.</li>
-    <li><strong>Octave</strong>: Specifies the frequency range for playing the base note of a chord.
-    Choose lower values for bass tones, and higher values for treble frequencies.</li>
-    <li><strong>Envelope (ADSR)</strong>: Attack, decay, sustain level, release, and time scale sliders shape how each chord fades in and out. The scheduling approach follows
-    <a href="https://www.leafwindow.com/en/digital-piano-with-web-audio-api-5-en/">fukagai&apos;s Web Audio ADSR tutorial</a> on LeafWindow.</li>
+    <ul>
+      <li>
+        The left-hand column shows different <em>sonorities</em>, which are also called <em>chord types</em>.
+        Which sonorities appear depends on the scale. Seven-note scales use well-known chord types such as
+        triads — three-note chords where the 1st, 3rd and 5th notes are chosen from a position in
+        the scale — and sevenths — when the 1st, 3rd, 5th and 7th notes
+        are chosen instead. Eight-note scales have their own particular sonorities. For more clarity, see
+        the <a href="#sonorities">explanation in the appendix</a>.
+      </li>
+      <li>
+        The top row of the table indicates the starting position of the chord in the scale. The first position in a
+        C major scale is "C", the second position is a "D", and so on unto "B". The number of columns matches the
+        number of notes in the scale.
+      </li>
+      <li>
+        The intersection of a column and a row shows the name of the chord for that position and that
+        sonority. It also shows the chord abbreviation (if it exists) and the notes that make it up.
+      </li>
     </ul>
-   <h3>Questions</h3>
-    <p>You may have none, some or many. Some of those questions may be of the form "What the hell is a
-    "Minor Added 6th Added 9th?" For this particular chord, the answer is "It's the chord with the
-    1st, 2nd, 3rd, 5th and 6th notes of a major scale." For other chords, I'd advise using a search
-    engine. I made this application because I wanted to; any educational usage is just a bonus.</p>
-    <p>I'd like to extend this app to show what notes are in an chord - such as "Minor", without the
-    need to provide a key. It would be nice to add functionality that shows how the chord may
-    appear on a fretboard, whether it be a guitar, a violin, or a 4/5/6 string bass. But perhaps I will
-    never have time to do anything about it.</p>
-
+    <p>Let's take the C major scale for the triad row as an example.</p>
+    <ol>
+      <li>The first triad is C, E, G — a major chord, or "maj" for short.</li>
+      <li>The second and third chords are D, F, A and E, G, B — D minor and E minor chords.</li>
+      <li>The fourth and fifth triads are F, A, C and G, B, D — F major and G major chords.</li>
+      <li>
+        The sixth is A, C, E — A minor. The seventh — B, D, F — is what I call "Diminished Fifth".
+        This should not be confused with "Diminished Seventh", which is a different chord.
+      </li>
+    </ol>
+    <p>The default shows the chords for the C major scale, with &quot;ASCII Friendly&quot; mode turned off.</p>
+    <h3>Audio</h3>
+    <p>
+      <strong>Chord Generator</strong>, as of version 0.7 and above not only allows you to read the chords
+      in a given scale, it allows you to hear them as well. Press and hold a cell, and the browser —
+      assuming you are using the right sort of browser — will play the chord until you release. The parameters for
+      the sound are set in &quot;Audio Controls&quot;, the supplementary control set for this app:
+    </p>
+    <ul>
+      <li><strong>Volume</strong>: This ranges from 0% (silence) to 100% (peak gain during the attack phase). This is for playing sound in the browser.</li>
+      <li><strong>MIDI out</strong>: When checked, each pressed chord is also sent as MIDI note-on and note-off signals to a selected Web MIDI output;
+        independent of the browser sound. This feature requires a supporting browser and a MIDI destination.</li>
+      <li><strong>MIDI volume</strong>: This sets MIDI note velocity (0–127) for the MIDI destination.</li>
+      <li>
+        <strong>Waveform</strong>: The shape of the tones used for the chords. The default is
+        &quot;Sine&quot; (extremely mellow, with no supplementary harmonics), but other choices are
+        &quot;Triangle&quot;, &quot;Sawtooth&quot;, and &quot;Square&quot;.
+      </li>
+      <li>
+        <strong>Envelope (ADSR)</strong>: The attack, decay, sustain, release, and time scale sliders shape how each chord fades
+         in and out. The sustain lasts while you hold the cell; the release begins when you let go. The scheduling approach follows
+        <a href="https://www.leafwindow.com/en/digital-piano-with-web-audio-api-5-en/">fukagai&apos;s Web Audio ADSR tutorial</a> on LeafWindow.
+      </li>
+      <li>
+        <strong>Mode wheel (◀ / ▶):</strong> When you are running out of notes to play on a scale, and want to go up or down without hitting "Submit".
+        Want to go up from a Major scale to a Dorian, or go down to a Locrian? These buttons allow you step up or down. Even better, the Degree columns
+        automatically rotate in place, and the Key, Scale and Octave controls automatically update as necessary. The arrow keys ← and → do the same as pressing ◀ and ▶
+        when the focus is on the table. A held chord keeps the same pitches when rotating; while Esc or Space releases the pitches.
+      </li>
+    </ul>
+    <h3>Questions</h3>
+    <p>
+      You may have none, some or many. Some of those questions may be of the form "What the hell is a
+      "Minor Added 6th Added 9th?" For this particular chord, the answer is "It's the chord with the
+      1st, 2nd (9th), 3rd, 5th and 6th notes of a major scale." For other chords, I'd advise using a search
+      engine. I made this application because I wanted to; any educational usage is just a bonus.
+    </p>
+    <p>
+      I'd like to extend this app to show what notes are in a chord - such as "Minor", without the
+      need to provide a key. It would be nice to add functionality that shows how the chord may
+      appear on a fretboard, whether it be a guitar, a violin, or a 4/5/6 string bass. I'd even like to expand the set of
+      all sonorities, and support 24-TET down the track.
+    </p>
     <h2>Installation and Dependencies</h2>
-
-
     <p>You can get <strong>Chord Generator</strong> from PyPI through the command:</p>
+    <pre>pip install chordgenerator</pre>
+    <p>
+      Once installed, just add <code>"chordgenerator"</code> to your <code>INSTALLED_APPS</code> list in <code>settings.py</code>, and add the
+      desired URL in one of the urls.py files.
+    </p>
+    <p>
+      There are two <em>Python</em> dependencies. Apart from
+      <a href="https://www.djangoproject.com/">Django</a>, the app depends on
+      <a href="https://pypi.python.org/pypi/musictheory/">musictheory</a>. This package — also
+      made by myself — is the guts of the application, and can be used outside of Django. It contains classes for musical
+      temperaments, scales and chords.
+    </p>
+    <p>
+      Chord playback uses plain browser APIs only: standard DOM events and the
+      <a href="https://webaudio.github.io/web-audio-api/">Web Audio API</a>.
+      Early versions of this app used <a href="https://jquery.com/">jQuery</a>, but that has been removed as of
+      version 0.10.0
+    </p>
+    <p>
+      Feel free to customise the templates and styles: the app is released under a 3-clause BSD license.
+      If you wish to do any changes to the app, pop over to the
+      <a href="https://github.com/peterkmurphy/chordgenerator">GitHub repository</a>. (There is
+      also a <a href="https://github.com/peterkmurphy/musictheory">GitHub repository for musictheory</a>.)
+    </p>
+    <p>
+      <em>For more information about the amazing Web Audio API, see
+        <a href="https://modernweb.com/2014/03/31/creating-sound-with-the-web-audio-api-and-oscillators/">Creating
+          Sound with the Web Audio API and Oscillators</a> and
+        <a href="https://www.sitepoint.com/html5-web-audio-api-tutorial-building-virtual-synth-pad/">HTML5
+        Web Audio API Tutorial: Building a Virtual Synth Pad</a>.</em>
+      </p>
+      <h2>History</h2>
+      <ul>
+        <li>0.1 (May 1st 2011) - Initial release. Took code and made setup script.</li>
+        <li>0.2 (May 11th 2011) - Remove bugs.</li>
+        <li>0.3 (June 6th 2011) - Add license information. Add more scales.</li>
+        <li>0.4 (June 2nd 2013) - Try to make a half-decent PyPI package.</li>
+        <li>0.5 (January 30th 2014) - Updated to be compatible with Django 1.6 and Mezzanine 3.0.</li>
+        <li>0.6 (February 15th 2014) - Added more styling to be compatible with Bootstrap. More history described.</li>
+        <li>0.7 (August 27th 2014) - Added the ability for users to hear the chords.</li>
+        <li>0.8 (March 1st 2017) - Updated to be compatible with Django 1.10.</li>
+        <li>0.9 (December 5th 2020) - Updated for Python 3 compatibility.</li>
+        <li>0.10.0 (October 30th 2026) - ADSR envelope for Web Audio playback (soft drive, Noise waveform); Django path() URL routing; ship chord table / envelope styles as package static CSS; replace jQuery with standard DOM APIs (no jQuery dependency); packaging and docs reconciliation; scale-dependent sonorities (heptatonic vs octatonic diminished); shared HTML table core with musictheory.</li>
+      </ul>
+      <p class="text-center">
+        <em>Copyright © <a href="/">Peter Murphy</a>
+        2008–{% now "Y" %}.</em></p>
+        <h2>Appendix</h2>
+        <p>This is a little preliminary explanation about the concepts and &quot;theory&quot; behind the application.</p>
+        <h3 id="sonorities">Sonorities</h3>
+        <p id="chordtypes">
+          A <em>sonority</em> is a pattern of scale-degree offsets used to select notes from a scale for
+          playing and displaying. Row labels show the degrees in 1-based form, and also give a short name.
+          A good example is "<strong>1–3–5 (Triad chords)</strong>", which means "Pick the first, third and
+          fifth note at this position". There are "Heptatonic sonorities" for seven note scales such as the
+          Major Scale, and "Octatonic sonorities" for eight note scales such as the Diminished Scale.
+          Here's some selection for "Heptatonic sonorities".
+        </p>
+        <ul>
+          <li><strong>1–5 (Power chords):</strong> useful for power chords.</li>
+          <li><strong>1–4–5 (Suspended chords):</strong> Pinball Wizard territory.</li>
+          <li><strong>1–3–5 (Triad chords):</strong> enough for interesting music.</li>
+          <li><strong>1–3–5–6 (Sixth chords):</strong> often inversions of seventh chords.</li>
+          <li><strong>1–4–5–7 (Suspended Seventh chord):</strong> built on suspended chords.</li>
+          <li><strong>1–3–5–7 (Seventh chords):</strong> when harmonics get interesting.</li>
+          <li><strong>1–3–5–9 (Added Ninth chords):</strong> Foo Fighters territory, somehow.</li>
 
-<pre>pip install chordgenerator</pre>
-
-<p>Once installed, just add "chordgenerator" to your INSTALLED_APPS list in settings.py, and add the
-desired URL in one of the urls.py files.</p>
-
-<p>There are two <em>Python</em> dependencies. Apart from
-<a href="https://www.djangoproject.com/">Django</a>, the app depends on
-<a href="https://pypi.python.org/pypi/musictheory/">musictheory</a>. This package – also
-made by myself – is the guts of the application, and can be used outside of Django. It contains classes for musical
-    temperaments, scales and chords.</p>
-<p>The audio component of <strong>Chord Generator</strong> depends on the JavaScript library
-<a href="http://jquery.com/">jQuery</a>. It also requires the browser to support the experimentatal,
-HTML5ish <a href="https://webaudio.github.io/web-audio-api/">Web Audio API</a>,
-&quot;a high-level JavaScript API for processing and synthesizing audio in web applications&quot;. Fortunately,
-most desktop browsers as of 2014 support Web Audio API, with Internet Explorer being the usual exception. There are
-no other JavaScript dependencies (thank god) for <strong>Chord Generator</strong> – no mucking around
-with dodgy third-party libraries!</p>
-<p>The HTML template file used to generate HTML has been
-redesigned to work with the <a href="http://mezzanine.jupo.org/">Mezzanine</a> CMS, which comes with
-jQuery built in. The
-redesign removed any explicit references to particular stylesheets found with earlier versions.
-Feel free to customise: the app is released under a 3 clause BSD license. If you wish to do any changes to the app,
-pop over to the <a href="https://github.com/peterkmurphy/chordgenerator">GitHub repository</a>. (There is
-also a <a href="https://github.com/peterkmurphy/musictheory">Github repository for musictheory</a>.)</p>
-<p><em>For more information about the amazing Web Audio API, see
-<a href="http://modernweb.com/2014/03/31/creating-sound-with-the-web-audio-api-and-oscillators/">Creating
-Sound with the Web Audio API and Oscillators</a> and
-<a href="http://www.sitepoint.com/html5-web-audio-api-tutorial-building-virtual-synth-pad/">HTML5
-Web Audio API Tutorial: Building a Virtual Synth Pad</a>.</em></p>
-<h2>History</h2>
-<ul>
-<li>0.1 (May 1st 2011) - Initial release. Took code and made setup script.</li>
-<li>0.2 (May 11th 2011) - Remove bugs.</li>
-<li>0.3 (June 6th 2011) - Add license information. Add more scales.</li>
-<li>0.4 (June 2nd 2013) - Try to make a half-decent PyPI package.</li>
-<li>0.5 (January 30th 2014) - Updated to be compatible with Django 1.6 and Mezzanine 3.0.</li>
-<li>0.6 (February 15th 2014) - Added more styling to be compatible with Bootstrap. More history described.</li>
-<li>0.7 (August 27th 2014) - Added the ability for users to hear the chords.</li>
-<li>0.8 (March 1st 2017) - Updated to be compatible with Django 1.10.</li>
-<li>0.9 (December 5th 2020) - Updated for Python 3 compatibility.</li>
-<li>0.10 (September 3rd 2026) - ADSR envelope for playback, Django path() URL routing, soft drive control (bypass at 0), and Noise waveform for click-to-hear chords.</li>
-</ul>
-<p style="text-align: center;"><em>Copyright © <a href="/">Peter Murphy</a>
-2011–{% now "Y" %}.</em></p>
-<h2>Appendix</h2>
-<p>This is a little preliminary explanation about the concepts and &quot;theory&quot; behind the application.</p>
-<h3 id="chordtypes">Chord Types</h3>
-<p>These are the chord types used for selecting notes from a scale for playing and displaying.</p>
-<ul>
-<li><strong>Base note:</strong> the starting position or first note of each scale. Useful for hearing single tones in isolation
-and comparing their sound to their chords.</li>
-<li><strong>Fifth:</strong> the first note and fifth note of a scale. Useful for power chords.</li>
-<li><strong>Triad:</strong> the first, third and fifth notes of a scale. Basically, enough for interesting music.</li>
-<li><strong>Seventh:</strong> the first, third, fifth and seventh notes of a scale. When harmonics get interesting.</li>
-<li><strong>Ninth:</strong> the first, third, fifth, seventh and ninth notes of a scale. When chords get jazzy.</li>
-<li><strong>Eleventh:</strong> the first, third, fifth, seventh, ninth and eleventh notes of a scale. When chords get too jazzy
-for their own good.</li>
-<li><strong>Thirteenth:</strong> the first, third, fifth, seventh, ninth, eleventh and thirteenth notes of a scale. The aeons are closing in.</li>
-<li><strong>Added Ninth:</strong> the first, third, fifth, <em>and</em> ninth notes of a scale. Makes me think of the Foo Fighters for
-soem reason.</li>
-<li><strong>Suspended:</strong> the first, fourth and fifth notes of a scale. Pinball Wizard territory.</li>
-<li><strong>Suspended Seventh:</strong> the first, fourth, fifth and seventh notes of a scale. Built on suspended chords.</li>
-<li><strong>Sixth:</strong> the first, third, fifth, <em>and</em> sixth of a scale. These are often inversions of seventh chords.</li>
-<li><strong>Sixth/Ninth:</strong> the first, third, fifth, sixth and ninth notes of a scale.</li>
-<li><strong>Added Eleventh:</strong> the first, third, fifth, <em>and</em> eleventh notes of a scale. Added for completeness.</li>
-</ul>
-<p>That's probably enough flexibility to select every possible interesting chord. Note that the more 'complicated' chord one is, the more
-melancholy and or discordant the result generally is.</p>
-<h3 id="listscales">Scales</h3>
-<p>There are a whole load of &quot;scales&quot; used in this app, most of which most people would not have heard of.
-Fortunately, most of the scales are modes and transpositions of other scales. Most of the terminology is grabbed from such places as
-<a href="http://docs.solfege.org/3.22/C/scales/modes.html">Solfege</a> and
-<a href="http://www.dolmetsch.com/introduction.htm">Dolmetsch</a>. One of the few exceptions is the "Discordant Minor",
-which I invented for shit and giggles.</p>
-<p><em>For reasons of space, alternative names for scales are shown in brackets underneath. I've also introduced gratuituous hyphens
-to make everything fit.</em></p>
-
-
-<table id="allthescales" class="chordtable table-bordered table-striped" style="width:100%;">
-<caption class="glyphcaption text-center"><strong>Scales of interest</strong></caption>
-<thead>
-<tr>
-<th class="text-center"><p>Scales</p></th>
-<th class="text-center"><p>Pattern</p></th>
-<th class="text-center"><p>2nd Mode</p></th>
-<th class="text-center"><p>3rd Mode</p></th>
-<th class="text-center"><p>4th Mode</p></th>
-<th class="text-center"><p>5th Mode</p></th>
-<th class="text-center"><p>6th Mode</p></th>
-<th class="text-center"><p>7th Mode</p></th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><p>Major (Ionian)</p></td>
-<td><p>1-2-3-4-5-6-7</p></td>
-<td><p>Dorian</p></td>
-<td><p>Phrygian</p></td>
-<td><p>Lydian</p></td>
-<td><p>Mixolydian</p></td>
-<td><p>Natural Minor (Aeolian)</p></td>
-<td><p>Locrian</p></td>
-</tr>
-<tr>
-<td><p>Melodic Minor (Jazz Minor)</p></td>
-<td><p>1-2-♭3-4-5-6-7</p></td>
-<td><p>Dorian ♭9</p></td>
-<td><p>Lydian Augmented</p></td>
-<td><p>Lydian Dominant</p></td>
-<td><p>Mixolydian ♭13</p></td>
-<td><p>Semilocrian</p></td>
-<td><p>Superlocrian</p></td>
-</tr>
-<tr>
-<td><p>Harmonic Minor</p></td>
-<td><p>1-2-♭3-4-5-♭6-7</p></td>
-<td><p>Locrian ♯6</p></td>
-<td><p>Ionian Augmented</p></td>
-<td><p>Romanian</p></td>
-<td><p>Phrygian Dominant</p></td>
-<td><p>Lydian ♯2</p></td>
-<td><p>Ultra-locrian</p></td>
-</tr>
-<tr>
-<td><p>Harmonic Major</p></td>
-<td><p>1-2-3-4-5-♭6-7</p></td>
-<td><p>Dorian ♭6</p></td>
-<td><p>Phrygian ♭4</p></td>
-<td><p>Lydian ♭3</p></td>
-<td><p>Mixolydian ♭9</p></td>
-<td><p>Lydian ♯2 ♯5</p></td>
-<td><p>Locrian ♭♭7</p></td>
-</tr>
-<tr>
-<td><p>Discordant Minor (Melodic Minor ♭5)</p></td>
-<td><p>1-2-♭3-4-♭5-6-7</p></td>
-<td><p>Dorian ♭9 ♭4</p></td>
-<td><p>Minor Lydian Augmented</p></td>
-<td><p>Lydian Dominant ♭9</p></td>
-<td><p>Lydian Augmented ♯2 ♯3</p></td>
-<td><p>Semilocrian ♭♭7</p></td>
-<td><p>Superlocrian ♭♭6</p></td>
-</tr>
-<tr>
-<td><p>Harmonic Minor ♭5</p></td>
-<td><p>1-2-♭3-4-♭5-♭6-7</p></td>
-<td><p>Superlocrian ♯6</p></td>
-<td><p>Melodic Minor ♯5</p></td>
-<td><p>Dorian ♭9 ♯11</p></td>
-<td><p>Lydian Augmented ♯3</p></td>
-<td><p>Hungarian</p></td>
-<td><p>Superlocrian ♭♭6 ♭♭7</p></td>
-</tr>
-</tbody>
-</table>
-
-
-
-</div>
+          <li><strong>1–3–5–7–9 (Ninth chords):</strong> when chords get jazzy.</li>
+          <li><strong>1–3–5–7–9–11 (Eleventh chords):</strong> when chords get too jazzy for their own good.</li>
+          <li><strong>1–3–5–7–9–11–13 (Thirteenth chords):</strong> the aeons are closing in.</li>
+        </ul>
+        <p><strong>Octatonic sonorities</strong>, unlike the heptatonic sonorities, aren't built on
+          standard forms such as "Seventh" or "Ninth"; things are really <em>different</em>. So
+          rather than overthinking their names, I've gone with Roman numerals. Some selections:</p>
+        <ul>
+          <li><strong>1–5 (Interval II):</strong> always Tritones.</li>
+          <li><strong>1–3–5 (Triad IV):</strong> always Diminished 5ths.</li>
+          <li><strong>1–3–6 (Triad V):</strong> Minor Sharp 5ths and Minors.</li>
+          <li><strong>1–5–6 (Triad XI):</strong>. Suspended Sharp 5ths and Majors.</li>
+          <li><strong>1–3–5–7 (Four Notes IV):</strong> always Diminished 7ths.</li>
+        </ul>
+        <p>
+          That's probably enough flexibility to select every possible interesting chord. Note that the more 'complicated' a chord is, the more
+          melancholy and/or discordant the result generally is.
+        </p>
+        <h3 id="listscales">Scales</h3>
+        <p>
+          There are a whole load of &quot;scales&quot; used in this app, most of which most people would not have heard of.
+          Fortunately, most of the scales are modes and transpositions of other scales. Most of the terminology is grabbed from such places as
+          <a href="https://docs.solfege.org/3.22/C/scales/modes.html">Solfege</a> and
+          <a href="https://www.dolmetsch.com/introduction.htm">Dolmetsch</a>. One of the few exceptions is the "Discordant Minor",
+          which I invented for shit and giggles. Where a scale has two common names, both appear separated by a slash; the best example is "Major / Ionian".
+          Here's the scales of interest for seven notes in the 12-tone equal temperament scale.
+        </p>
+        <table class="chordtable table-bordered table-striped">
+          <caption class="glyphcaption text-center"><strong>Scales of interest (seven notes)</strong></caption>
+          <thead>
+            <tr>
+              <th class="text-center">
+                <p>Scales</p>
+              </th>
+              <th class="text-center">
+                <p>Pattern</p>
+              </th>
+              <th class="text-center">
+                <p>2nd Mode</p>
+              </th>
+              <th class="text-center">
+                <p>3rd Mode</p>
+              </th>
+              <th class="text-center">
+                <p>4th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>5th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>6th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>7th Mode</p>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <p>Major / Ionian</p>
+              </td>
+              <td>
+                <p>1-2-3-4-5-6-7</p>
+              </td>
+              <td>
+                <p>Dorian</p>
+              </td>
+              <td>
+                <p>Phrygian</p>
+              </td>
+              <td>
+                <p>Lydian</p>
+              </td>
+              <td>
+                <p>Mixolydian</p>
+              </td>
+              <td>
+                <p>Natural Minor / Aeolian</p>
+              </td>
+              <td>
+                <p>Locrian</p>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <p>Melodic Minor / Jazz Minor</p>
+              </td>
+              <td>
+                <p>1-2-♭3-4-5-6-7</p>
+              </td>
+              <td>
+                <p>Dorian ♭9</p>
+              </td>
+              <td>
+                <p>Lydian Augmented</p>
+              </td>
+              <td>
+                <p>Lydian Dominant</p>
+              </td>
+              <td>
+                <p>Mixolydian ♭13</p>
+              </td>
+              <td>
+                <p>Semilocrian</p>
+              </td>
+              <td>
+                <p>Superlocrian</p>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <p>Harmonic Minor</p>
+              </td>
+              <td>
+                <p>1-2-♭3-4-5-♭6-7</p>
+              </td>
+              <td>
+                <p>Locrian ♯6</p>
+              </td>
+              <td>
+                <p>Ionian Augmented</p>
+              </td>
+              <td>
+                <p>Romanian</p>
+              </td>
+              <td>
+                <p>Phrygian Dominant</p>
+              </td>
+              <td>
+                <p>Lydian ♯2</p>
+              </td>
+              <td>
+                <p>Ultralocrian</p>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <p>Harmonic Major</p>
+              </td>
+              <td>
+                <p>1-2-3-4-5-♭6-7</p>
+              </td>
+              <td>
+                <p>Dorian ♭6</p>
+              </td>
+              <td>
+                <p>Phrygian ♭4</p>
+              </td>
+              <td>
+                <p>Lydian ♭3</p>
+              </td>
+              <td>
+                <p>Mixolydian ♭9</p>
+              </td>
+              <td>
+                <p>Lydian ♯2 ♯5</p>
+              </td>
+              <td>
+                <p>Locrian ♭♭7</p>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <p>Melodic Minor ♭5 / Discordant Minor</p>
+              </td>
+              <td>
+                <p>1-2-♭3-4-♭5-6-7</p>
+              </td>
+              <td>
+                <p>Dorian ♭9 ♭4</p>
+              </td>
+              <td>
+                <p>Minor Lydian Augmented</p>
+              </td>
+              <td>
+                <p>Lydian Dominant ♭9</p>
+              </td>
+              <td>
+                <p>Lydian Augmented ♯2 ♯3</p>
+              </td>
+              <td>
+                <p>Semilocrian ♭♭7</p>
+              </td>
+              <td>
+                <p>Superlocrian ♭♭6</p>
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <p>Harmonic Minor ♭5</p>
+              </td>
+              <td>
+                <p>1-2-♭3-4-♭5-♭6-7</p>
+              </td>
+              <td>
+                <p>Superlocrian ♯6</p>
+              </td>
+              <td>
+                <p>Melodic Minor ♯5</p>
+              </td>
+              <td>
+                <p>Dorian ♭9 ♯11</p>
+              </td>
+              <td>
+                <p>Lydian Augmented ♯3</p>
+              </td>
+              <td>
+                <p>Hungarian</p>
+              </td>
+              <td>
+                <p>Superlocrian ♭♭6 ♭♭7</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          For eight notes in 12-TET, it is a lot simpler, as the only scale we are interested in is the Diminished scale
+          and its modes.
+        </p>
+        <table class="chordtable table-bordered table-striped">
+          <caption class="glyphcaption text-center"><strong>Scales of interest (eight notes)</strong></caption>
+          <thead>
+            <tr>
+              <th class="text-center">
+                <p>Scales</p>
+              </th>
+              <th class="text-center">
+                <p>Pattern</p>
+              </th>
+              <th class="text-center">
+                <p>2nd Mode</p>
+              </th>
+              <th class="text-center">
+                <p>3rd Mode</p>
+              </th>
+              <th class="text-center">
+                <p>4th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>5th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>6th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>7th Mode</p>
+              </th>
+              <th class="text-center">
+                <p>8th Mode</p>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <p>(Whole Half) Diminished</p>
+              </td>
+              <td>
+                <p>1-2-♭3-4-♭5-♭6-6-7</p>
+              </td>
+              <td>
+                <p>Half Whole Diminished</p>
+              </td>
+              <td>
+                <p>(Whole Half) Diminished</p>
+              </td>
+              <td>
+                <p>Half Whole Diminished</p>
+              </td>
+              <td>
+                <p>(Whole Half) Diminished</p>
+              </td>
+              <td>
+                <p>Half Whole Diminished</p>
+              </td>
+              <td>
+                <p>(Whole Half) Diminished</p>
+              </td>
+              <td>
+                <p>Half Whole Diminished</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 {% endblock %}

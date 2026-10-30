@@ -7,4 +7,9 @@ v0.6, 15/02/2014 -- Added more styling to be compatible with Bootstrap. More his
 v0.7, 27/08/2014 -- Added the ability for users to hear the chords.
 v0.8, 01/03/2017 -- Updated to be compatible with Django 1.10.
 v0.9, 05/12/2020 -- Updated for Python 3 compatibility.
-v0.10, 03/09/2026 -- ADSR envelope for Web Audio playback, Django path() URL routing, soft drive (bypass at 0), and Noise waveform.
+v0.10.0, 30/10/2026 -- ADSR envelope for Web Audio playback (soft drive, Noise waveform);
+                       Django path() URL routing; ship chord table / envelope styles as
+                       package static CSS; replace jQuery with standard DOM APIs (no jQuery
+                       dependency); packaging and docs reconciliation; scale-dependent
+                       sonorities (heptatonic vs octatonic); chordgentableneu extends
+                       musictheory.chordgentable; remove unused forms.py.
