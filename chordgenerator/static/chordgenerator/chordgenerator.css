@@ -1,5 +1,17 @@
 /* Chord Generator tables, press-and-hold cells, and envelope note. */
 
+/* Contain wide tables so they scroll locally instead of widening the page. */
+.chordtable-scroll {
+  max-width: 100%;
+  margin: 1.5rem 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.chordtable-scroll > table.chordtable {
+  margin: 0;
+}
+
 table.chordtable {
   border-collapse: collapse;
   margin: 1.5rem 0;

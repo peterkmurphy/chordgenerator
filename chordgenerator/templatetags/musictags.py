@@ -118,7 +118,9 @@ def chordtabletag(value, arg=False):
         output = chordgentableneu([value])
         if arg:
             output = un_unicode_accdtls(output)
-        return mark_safe(output)
+        # Scroll wrapper keeps wide tables inside the column instead of
+        # forcing a site-wide minimum page width.
+        return mark_safe(f'<div class="chordtable-scroll">{output}</div>')
     except Exception:  # noqa: BLE001
         # And if it all turns to shit...
         return ""
