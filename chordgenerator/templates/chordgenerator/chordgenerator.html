@@ -551,6 +551,180 @@ let midiAccess = null;
 let midiOutput = null;
 let midiReadyPromise = null;
 
+// Persist Audio Controls across full-page scale-form submits (and sessions).
+const AUDIO_CONTROLS_STORAGE_KEY = "chordgenerator.audioControls.v1";
+const AUDIO_CONTROL_IDS = [
+    "volume",
+    "midi-volume",
+    "waveform",
+    "midi-out",
+    "midi-output",
+    "attack",
+    "decay",
+    "sustain",
+    "release",
+    "time-scale",
+];
+let preferredMidiOutputId = null;
+let preferredMidiOutputName = null;
+let audioControlsPersistTimer = null;
+
+function persistAudioControls() {
+    const data = {};
+    for (let i = 0; i < AUDIO_CONTROL_IDS.length; i++) {
+        const id = AUDIO_CONTROL_IDS[i];
+        const el = document.getElementById(id);
+        if (!el) {
+            continue;
+        }
+        if (el.type === "checkbox") {
+            data[id] = !!el.checked;
+        } else if (id === "midi-output") {
+            data[id] = preferredMidiOutputId || el.value || "";
+        } else {
+            data[id] = el.value;
+        }
+    }
+    if (preferredMidiOutputName) {
+        data["midi-output-name"] = preferredMidiOutputName;
+    }
+    try {
+        localStorage.setItem(AUDIO_CONTROLS_STORAGE_KEY, JSON.stringify(data));
+    } catch (err) {
+        // Quota / private mode — ignore.
+    }
+}
+
+function schedulePersistAudioControls() {
+    if (audioControlsPersistTimer) {
+        clearTimeout(audioControlsPersistTimer);
+    }
+    audioControlsPersistTimer = setTimeout(function () {
+        audioControlsPersistTimer = null;
+        persistAudioControls();
+    }, 250);
+}
+
+function readStoredAudioControls() {
+    try {
+        const raw = localStorage.getItem(AUDIO_CONTROLS_STORAGE_KEY);
+        if (!raw) {
+            return null;
+        }
+        const data = JSON.parse(raw);
+        return data && typeof data === "object" ? data : null;
+    } catch (err) {
+        return null;
+    }
+}
+
+function restoreAudioControls() {
+    const data = readStoredAudioControls();
+    if (!data) {
+        return;
+    }
+    for (let i = 0; i < AUDIO_CONTROL_IDS.length; i++) {
+        const id = AUDIO_CONTROL_IDS[i];
+        if (!Object.prototype.hasOwnProperty.call(data, id)) {
+            continue;
+        }
+        if (id === "midi-output") {
+            preferredMidiOutputId = data[id] ? String(data[id]) : null;
+            continue;
+        }
+        const el = document.getElementById(id);
+        if (!el) {
+            continue;
+        }
+        if (el.type === "checkbox") {
+            el.checked = !!data[id];
+        } else {
+            el.value = String(data[id]);
+        }
+    }
+    if (data["midi-output-name"]) {
+        preferredMidiOutputName = String(data["midi-output-name"]);
+    }
+}
+
+function reconnectMidiIfNeeded() {
+    // After scale-form Submit / reload, restore MIDI without another checkbox
+    // click when the browser already granted permission for this origin.
+    if (!midiEnabled() || midiAccess) {
+        return;
+    }
+    if (!navigator.requestMIDIAccess) {
+        setMidiStatus("Web MIDI not supported here");
+        return;
+    }
+    setMidiStatus("Reconnecting MIDI…");
+    ensureMidiAccess().then(function (output) {
+        if (!midiEnabled()) {
+            return;
+        }
+        if (!output) {
+            setMidiStatus("No MIDI output found");
+            return;
+        }
+        rememberMidiOutput(output);
+        persistAudioControls();
+    }).catch(function () {
+        // Some browsers still require a gesture; fall back to a clear prompt.
+        setMidiStatus("Click MIDI out again to reconnect");
+    });
+}
+
+function clearStoredMidiOutputPort() {
+    preferredMidiOutputId = null;
+    preferredMidiOutputName = null;
+}
+
+function rememberMidiOutput(output) {
+    if (!output) {
+        return;
+    }
+    preferredMidiOutputId = output.id || null;
+    preferredMidiOutputName = output.name || midiOutputLabel(output) || null;
+}
+
+function wireAudioControlsPersistence() {
+    for (let i = 0; i < AUDIO_CONTROL_IDS.length; i++) {
+        const el = document.getElementById(AUDIO_CONTROL_IDS[i]);
+        if (!el) {
+            continue;
+        }
+        // midi-out persistence is owned by onMidiCheckboxChange so the
+        // reconnect toggle (uncheck→check before Web MIDI is granted) does
+        // not wipe the remembered port or write midi-out:false mid-dance.
+        if (el.id === "midi-out") {
+            continue;
+        }
+        const tag = (el.tagName || "").toLowerCase();
+        if (tag === "select" || el.type === "checkbox") {
+            el.addEventListener("change", function () {
+                if (el.id === "midi-output" && el.value && midiAccess) {
+                    const chosen = midiAccess.outputs.get(el.value);
+                    if (chosen) {
+                        rememberMidiOutput(chosen);
+                    } else {
+                        preferredMidiOutputId = el.value;
+                    }
+                }
+                persistAudioControls();
+            });
+        } else {
+            el.addEventListener("input", schedulePersistAudioControls);
+            el.addEventListener("change", persistAudioControls);
+        }
+    }
+    const scaleForm = document.getElementById("fontchoice");
+    if (scaleForm) {
+        scaleForm.addEventListener("submit", function () {
+            persistAudioControls();
+        });
+    }
+}
+
 function midiEnabled() {
     const el = document.getElementById("midi-out");
     return !!(el && el.checked);
@@ -636,6 +810,18 @@ function refreshMidiOutputSelect(access) {
     }
     select.disabled = false;
     let preferredId = previous;
+    if (preferredMidiOutputId && access.outputs.get(preferredMidiOutputId)) {
+        preferredId = preferredMidiOutputId;
+    } else if (preferredMidiOutputName) {
+        const byName = outputs.filter(function (output) {
+            return output.name === preferredMidiOutputName
+                || midiOutputLabel(output) === preferredMidiOutputName;
+        });
+        if (byName.length) {
+            preferredId = byName[0].id;
+            preferredMidiOutputId = preferredId;
+        }
+    }
     if (!preferredId || !access.outputs.get(preferredId)) {
         const preferred = pickMidiOutput(access);
         preferredId = preferred ? preferred.id : outputs[0].id;
@@ -903,6 +1089,13 @@ function onMidiCheckboxChange() {
         if (select) {
             select.disabled = true;
         }
+        // Only forget the port when MIDI was connected this page load
+        // (intentional off). The uncheck→check reconnect dance after restore
+        // must keep preferredMidiOutputId / name.
+        if (midiAccess) {
+            clearStoredMidiOutputPort();
+            persistAudioControls();
+        }
         return;
     }
     if (!navigator.requestMIDIAccess) {
@@ -916,13 +1109,19 @@ function onMidiCheckboxChange() {
         }
         if (!output) {
             setMidiStatus("No MIDI output found");
+        } else {
+            rememberMidiOutput(output);
         }
+        persistAudioControls();
     }).catch(function (err) {
         setMidiStatus(err && err.message ? err.message : "MIDI access denied");
     });
 }
 
 document.addEventListener("DOMContentLoaded", function () {
+    restoreAudioControls();
+    wireAudioControlsPersistence();
+    reconnectMidiIfNeeded();
     const chordRoot = document.querySelector(".app-content") || document;
     chordRoot.addEventListener("pointerdown", onChordPointerDown);
     // Capture may be lost when columns move; do not treat that as release.
@@ -1348,6 +1547,11 @@ function startChordVoice(cell) {
     </p>
     <ul>
       <li><strong>Volume</strong>: This ranges from 0% (silence) to 100% (peak gain during the attack phase). This is for playing sound in the browser.</li>
+      <li>
+        Audio Controls are remembered in the browser (including across Submit on the scale form and later visits),
+        including reconnecting the MIDI port when the browser allows it without another click.
+        Clear site data / local storage to return to the first-run defaults.
+      </li>
       <li><strong>MIDI out</strong>: When checked, each pressed chord is also sent as MIDI note-on and note-off signals to a selected Web MIDI output;
         independent of the browser sound. This feature requires a supporting browser and a MIDI destination.</li>
       <li><strong>MIDI volume</strong>: This sets MIDI note velocity (0–127) for the MIDI destination.</li>
