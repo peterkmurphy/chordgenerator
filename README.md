@@ -17,7 +17,7 @@ Once installed, add `"chordgenerator"` to your `INSTALLED_APPS` list in `setting
 and add the desired URL in one of the `urls.py` files.
 
 Apart from [Django](https://www.djangoproject.com/) (≥ 5.2), the app depends on
-[musictheory](https://pypi.python.org/pypi/musictheory/) (≥ 0.7). This package —
+[musictheory](https://pypi.org/project/musictheory/) (≥ 0.7.1). This package —
 also made by myself — is the guts of the application, and can be used outside of
 Django. It contains classes for musical temperaments, scales and chords.
 
@@ -30,6 +30,14 @@ Feel free to customise the templates and styles: the app is released under a
 [GitHub repository](https://github.com/peterkmurphy/chordgenerator).
 (There is also a
 [GitHub repository for musictheory](https://github.com/peterkmurphy/musictheory).)
+
+## Testing
+
+From the repository root (after `pip install -e . pytest`):
+
+```bash
+pytest tests -q
+```
 
 ## Versions
 
