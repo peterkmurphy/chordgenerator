@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chordgenerator"
+version = "0.10.0"
+description = "A Django app for enumerating chords in a scale and playing it in a browser."
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+authors = [{ name = "Peter Murphy", email = "peterkmurphy@gmail.com" }]
+keywords = ["music", "scale", "chords", "Django"]
+requires-python = ">=3.10"
+dependencies = [
+  "Django >= 5.2",
+  "musictheory >= 0.7.1",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Other Environment",
+  "Environment :: Web Environment",
+  "Framework :: Django",
+  "Framework :: Django :: 5.2",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Education",
+  "Intended Audience :: End Users/Desktop",
+  "Intended Audience :: Other Audience",
+  "License :: OSI Approved :: BSD License",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Operating System :: OS Independent",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX",
+  "Topic :: Artistic Software",
+  "Topic :: Education",
+  "Topic :: Multimedia :: Sound/Audio",
+]
+
+[project.urls]
+Homepage = "https://pypi.org/project/chordgenerator/"
+Repository = "https://github.com/peterkmurphy/chordgenerator"
+
+[tool.setuptools.packages.find]
+include = ["chordgenerator*"]
+
+[tool.setuptools.package-data]
+chordgenerator = [
+  "templates/chordgenerator/*.html",
+  "static/chordgenerator/*.css",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
