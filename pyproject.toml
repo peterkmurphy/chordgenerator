@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chordgenerator"
-version = "0.10.0"
+version = "0.11.0"
 description = "A Django app for enumerating chords in a scale and playing it in a browser."
 readme = "README.md"
 license = { text = "BSD-3-Clause" }
@@ -13,7 +13,7 @@ keywords = ["music", "scale", "chords", "Django"]
 requires-python = ">=3.10"
 dependencies = [
   "Django >= 5.2",
-  "musictheory >= 0.7.1",
+  "musictheory >= 0.7.0",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",

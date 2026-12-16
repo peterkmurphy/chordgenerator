@@ -17,7 +17,7 @@ Once installed, add `"chordgenerator"` to your `INSTALLED_APPS` list in `setting
 and add the desired URL in one of the `urls.py` files.
 
 Apart from [Django](https://www.djangoproject.com/) (≥ 5.2), the app depends on
-[musictheory](https://pypi.org/project/musictheory/) (≥ 0.7.1). This package —
+[musictheory](https://pypi.org/project/musictheory/) (≥ 0.7.0). This package —
 also made by myself — is the guts of the application, and can be used outside of
 Django. It contains classes for musical temperaments, scales and chords.
 
@@ -51,6 +51,7 @@ pytest tests -q
 * 0.8 (March 1st 2017) - Updated to be compatible with Django 1.10.
 * 0.9 (December 5th 2020) - Updated for Python 3 compatibility.
 * 0.10.0 (October 30th 2026) - ADSR envelope for Web Audio playback (soft drive, Noise waveform); Django path() URL routing; ship chord table / envelope styles as package static CSS; replace jQuery with standard DOM APIs (no jQuery dependency); packaging and docs reconciliation; scale-dependent sonorities (heptatonic vs octatonic diminished); table renderer extends musictheory.chordgentable.
+* 0.11.0 (December 16th 2026) - Horizontal scroll wrapper for wide chord tables; persist Audio Controls in localStorage across scale-form submits and visits; packaging on pyproject.toml; shared CI; depend on musictheory ≥ 0.7.0.
 
 ## Copyright
 

@@ -13,3 +13,7 @@ v0.10.0, 30/10/2026 -- ADSR envelope for Web Audio playback (soft drive, Noise w
                        dependency); packaging and docs reconciliation; scale-dependent
                        sonorities (heptatonic vs octatonic); chordgentableneu extends
                        musictheory.chordgentable; remove unused forms.py.
+v0.11.0, 16/12/2026 -- Horizontal scroll wrapper for wide chord tables; persist Audio
+                       Controls in localStorage across scale-form submits and visits.
+                       Packaging moved to pyproject.toml; CI runs test/audit/build via
+                       the shared workflow; depend on musictheory >= 0.7.0.
